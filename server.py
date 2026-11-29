@@ -756,7 +756,7 @@ def setup_action(what: str, arg: str = "") -> dict:
     elif what == "update":
         if not update_info(fresh=True).get("newer"):  # Get Update asks GitHub now, never an old answer
             return {"ok": False, "error": "no update found"}
-        if _chat_lock.locked():
+        if chats_busy():
             return {"ok": False, "error": "wait until Claude has finished building"}
         if (_jobs.get("update") or {}).get("state") != "running":
             _jobs.pop("update", None)
@@ -1040,8 +1040,22 @@ def chat_prompt() -> str:
     return CHAT_PROMPT_BASE + "\n" + line
 
 
-_chat_lock = threading.Lock()
-_chat_proc: subprocess.Popen | None = None
+# Several chats can run at once, one Claude process per chat. Key: the part's folder name, "" for the new part
+# being described. A chat never runs two turns at the same time.
+MAX_CHATS = 4  # each one is a Claude session using the user's plan
+_chats: dict[str, subprocess.Popen | None] = {}
+_chats_lock = threading.Lock()
+_turn_starts = 0  # counts turns: tells a turn whether another one ran alongside it
+_tidy_lock = threading.Lock()  # tidying up after a reply, one at a time
+
+
+def chats_busy() -> bool:
+    return bool(_chats)
+
+
+def chat_busy(part: str) -> bool:
+    """Is Claude maybe writing into this part's folder? Its own chat is, and the new-part chat can write anywhere."""
+    return part in _chats or "" in _chats
 
 
 def _tool_summary(name: str, inp: dict) -> str:
@@ -1352,8 +1366,8 @@ def delete_item(part: str, file: str | None) -> dict:
     """Send a whole part folder, or one model file in it, to the Recycle Bin (never a permanent delete)."""
     if ROOT is None:
         return {"ok": False, "error": "finish the setup first"}
-    if _chat_lock.locked():  # Claude may be writing into that very folder
-        return {"ok": False, "error": "wait until Claude has finished"}
+    if chat_busy(part):  # Claude may be writing into that very folder
+        return {"ok": False, "error": "wait until Claude has finished with this part"}
     if not part or "/" in part or "\\" in part or part.startswith((".", "_")) or part in SKIP_DIRS:
         return {"ok": False, "error": "not a part"}
     d = ROOT / part
@@ -1478,8 +1492,8 @@ def rename_part(old: str, to: str) -> dict:
     case_only = new.lower() == old.lower()  # "Cup" -> "cup": Windows sees the same folder
     if (ROOT / new).exists() and not case_only:
         return {"ok": False, "error": f"there's already a part called {new}"}
-    if _chat_lock.locked():
-        return {"ok": False, "error": "wait until Claude has finished"}
+    if chat_busy(old):
+        return {"ok": False, "error": "wait until Claude has finished with this part"}
     try:
         if case_only:  # through a temporary name, so the new capitalisation really sticks
             mid = d.rename(ROOT / f"{new}.renaming-{secrets.token_hex(3)}")
@@ -2072,7 +2086,7 @@ def save_profile(body: dict) -> dict:
         return {"ok": False, "error": "enter a name"}
     if not folder or not Path(folder).is_absolute():
         return {"ok": False, "error": "choose a folder"}
-    if _chat_lock.locked():
+    if chats_busy():
         return {"ok": False, "error": "wait until Claude has finished"}
     d = load_profiles()
     pid = body.get("id") or None
@@ -2114,7 +2128,7 @@ def save_profile(body: dict) -> dict:
 
 def remove_profile(pid: str) -> dict:
     """Forget a profile (its parts folder and files are left exactly as they are)."""
-    if _chat_lock.locked():
+    if chats_busy():
         return {"ok": False, "error": "wait until Claude has finished"}
     d = load_profiles()
     d["profiles"] = [x for x in d["profiles"] if x["id"] != pid]
@@ -2236,7 +2250,8 @@ def _file_new_parts(origin: str, new_parts: list[str]) -> str:
 
 def run_chat(handler, message: str, session: str | None, context: str, origin: str = ""):
     """Stream one Claude turn to the browser as newline-delimited JSON events."""
-    global _chat_proc
+    global _turn_starts
+    key = origin  # which chat this is ("" = the new part)
     gone = []  # set once the page has gone away (window closed, reload)
 
     def emit(obj):
@@ -2247,8 +2262,9 @@ def run_chat(handler, message: str, session: str | None, context: str, origin: s
             handler.wfile.flush()
         except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError, OSError):
             gone.append(True)  # nobody is reading: stop Claude now instead of letting it build on unseen
-            if _chat_proc and _chat_proc.poll() is None:
-                _kill_tree(_chat_proc)
+            proc = _chats.get(key)
+            if proc and proc.poll() is None:
+                _kill_tree(proc)
 
     handler.send_response(200)
     handler.send_header("Content-Type", "application/x-ndjson")
@@ -2257,9 +2273,16 @@ def run_chat(handler, message: str, session: str | None, context: str, origin: s
     if ROOT is None:
         emit({"t": "error", "text": "Finish the setup first."})
         return
-    if not _chat_lock.acquire(blocking=False):
-        emit({"t": "error", "text": "Claude is still working on the last message."})
-        return
+    with _chats_lock:
+        if key in _chats:
+            emit({"t": "error", "text": "Claude is still working on the last message in this chat."})
+            return
+        if len(_chats) >= MAX_CHATS:
+            emit({"t": "error", "text": f"{MAX_CHATS} chats are already running. Wait for one to finish, or stop one."})
+            return
+        _chats[key] = None
+        _turn_starts += 1
+        my_start, alone = _turn_starts, len(_chats) == 1
     try:
         claude = find_claude()
         if not claude:
@@ -2281,7 +2304,7 @@ def run_chat(handler, message: str, session: str | None, context: str, origin: s
         if bash:
             os.environ["CLAUDE_CODE_GIT_BASH_PATH"] = bash
         proc, errs, held = _start_turn(args + (["--resume", session] if session else []), prompt, emit,
-                                       hold_errors=bool(session))
+                                       hold_errors=bool(session), key=key)
         if proc is None:
             return
         if held is not None:  # we were resuming: did that fail only because this PC doesn't have the conversation?
@@ -2289,7 +2312,7 @@ def run_chat(handler, message: str, session: str | None, context: str, origin: s
                 # Chats sync through OneDrive but Claude's conversation is kept per PC (and per user folder),
                 # so a chat started on the other PC can't be resumed here. Start fresh, with the saved chat.
                 emit({"t": "note", "text": "This chat started on another PC, so Claude is carrying on from the saved chat."})
-                proc, errs, _ = _start_turn(args, _chat_history(origin, message) + prompt, emit)
+                proc, errs, _ = _start_turn(args, _chat_history(origin, message) + prompt, emit, key=key)
                 if proc is None:
                     return
             else:
@@ -2300,10 +2323,14 @@ def run_chat(handler, message: str, session: str | None, context: str, origin: s
         try:  # whatever Claude managed to make is tidied up, even if the page has gone
             made = sorted(d.name for d in ROOT.iterdir() if d.is_dir() and d.name not in parts_before
                           and not d.name.startswith((".", "_")) and d.name not in SKIP_DIRS)
+            if not (alone and _turn_starts == my_start):
+                # another chat ran alongside: a new folder is only surely ours if it's named after this part
+                made = [m for m in made if origin and m.startswith(origin)]
             cat = _file_new_parts(origin, made)
             if cat:
                 emit({"t": "note", "text": f"Filed {', '.join(made)} in the {cat} category, next to {origin}."})
-            recycled = housekeeping()
+            with _tidy_lock:
+                recycled = housekeeping()
             if recycled:
                 emit({"t": "note", "text": f"Moved to Recycle Bin (keeping the newest {load_state()['settings']['keep']}): " + ", ".join(recycled)})
         except Exception as e:  # noqa: BLE001 - the reply itself is done; say what went wrong afterwards
@@ -2311,10 +2338,11 @@ def run_chat(handler, message: str, session: str | None, context: str, origin: s
     except Exception as e:  # noqa: BLE001
         emit({"t": "error", "text": f"Something went wrong: {e}"[:300]})
     finally:
-        if _chat_proc and _chat_proc.poll() is None:
-            _kill_tree(_chat_proc)
-        _chat_proc = None
-        _chat_lock.release()
+        proc = _chats.get(key)
+        if proc and proc.poll() is None:
+            _kill_tree(proc)
+        with _chats_lock:
+            _chats.pop(key, None)
         emit({"t": "done"})
 
 
@@ -2345,17 +2373,16 @@ def _chat_history(origin: str, message: str, limit: int = 12000) -> str:
             "check the part's files and notes.md for what was actually done):]\n" + body + "\n[End of earlier chat]\n\n")
 
 
-def _start_turn(args: list, prompt: str, emit, hold_errors: bool = False):
+def _start_turn(args: list, prompt: str, emit, hold_errors: bool = False, key: str = ""):
     """Run one claude process and stream its events. Returns (proc, stderr parts, held errors).
     With hold_errors, error results are returned instead of shown, so the caller can decide (resume failures)."""
-    global _chat_proc
     try:
         proc = subprocess.Popen(args, cwd=str(ROOT), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
     except OSError:
         emit({"t": "error", "text": "Couldn't start the claude command on this PC."})
         return None, [], None
-    _chat_proc = proc
+    _chats[key] = proc  # so Stop (and a closed page) can end this chat's turn
     errs: list[str] = []  # read alongside stdout: a full stderr pipe would otherwise stall Claude forever
     err_reader = threading.Thread(target=lambda: errs.append(proc.stderr.read() or ""), daemon=True)
     err_reader.start()
@@ -2610,7 +2637,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json({"ok": False}, 400)
             return self.json(save_profile(body))
         if u.path == "/api/profile/switch":
-            if _chat_lock.locked():
+            if chats_busy():
                 return self.json({"ok": False, "error": "wait until Claude has finished"})
             return self.json({"ok": activate_profile(q.get("id", [""])[0])})
         if u.path == "/api/profile/remove":
@@ -2688,10 +2715,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json({"ok": False, "error": "empty message"}, 400)
             return run_chat(self, msg, body.get("session") or None, str(body.get("context", ""))[:300],
                             str(body.get("part") or "")[:80])
-        if u.path == "/api/chat/stop":
-            p = _chat_proc
-            if p and p.poll() is None:
-                _kill_tree(p)
+        if u.path == "/api/chat/stop":  # ?part=<name> stops that chat ("" = the new part); without it, every chat
+            only = q.get("part", [None])[0] if "part" in q else None
+            for k, p in list(_chats.items()):
+                if (only is None or k == only) and p and p.poll() is None:
+                    _kill_tree(p)
             return self.json({"ok": True})
         if u.path == "/api/dictate":
             return self.json(dictate(q.get("what", [""])[0]))

@@ -170,7 +170,10 @@ let profId = ''; // set once the profile is known (below); keeps per-profile thi
 let draftOpen = false;
 const setDraft = on => { draftOpen = on; localStorage.setItem('cad-draft:' + profId, on ? '1' : ''); };
 const chatKey = name => name === NEW ? 'new' : name ? 'part:' + name : null;
-let curTurn = null; // { k }: the chat the running Claude turn writes to (re-keyed when a draft becomes a part)
+// Running Claude turns, one per chat: chat key -> { k, sk, status, building }. k changes when a draft becomes a part or a
+// part is renamed; sk is the name the server knows the turn by ('' = the new part).
+const busy = new Map();
+function rekeyTurn(from, to) { const t = busy.get(from); if (t) { busy.delete(from); t.k = to; busy.set(to, t); } }
 function newPart() {
   setDraft(true);
   if ($('search').value) $('search').value = '';
@@ -178,7 +181,7 @@ function newPart() {
   setList(false); // straight to the viewer + chat, ready to describe the part
 }
 async function discardDraft() {
-  if (busyKey === 'new') { toast('Claude is still working on it. Stop it first.'); return; }
+  if (busy.has('new')) { toast('Claude is still working on it. Stop it first.'); return; }
   if (getChat('new').msgs.length && !await askConfirm({ title: 'Discard this new part?', text: 'Its chat is cleared too.', ok: 'Discard' })) return;
   store.new = { session: null, msgs: [] }; saveChat('new'); setDraft(false);
   if (sel === NEW) { sel = null; if (data.parts.length) selectLatest(); else homeViewer.clear(''); }
@@ -195,12 +198,13 @@ function moveChat(c, name) { // give the draft's conversation to part `name`
 function adoptDraft() {
   if (!draftOpen) return false;
   const c = getChat('new');
-  if (!c.turnStart || !(busyKey === 'new' || Date.now() - lastTurnEnd < 15000)) return false;
-  const p = data.parts.filter(x => x.latest >= c.turnStart - 1).sort((a, b) => b.latest - a.latest)[0];
+  if (!c.turnStart || !(busy.has('new') || Date.now() - lastTurnEnd < 15000)) return false;
+  // not a part another running chat is working on, or one it split off (those are named after their original)
+  const others = [...busy.keys()].filter(k => k !== 'new').map(k => k.slice(5));
+  const p = data.parts.filter(x => x.latest >= c.turnStart - 1 && !others.some(o => x.name.startsWith(o))).sort((a, b) => b.latest - a.latest)[0];
   if (!p) return false;
   const k = moveChat(c, p.name);
-  if (busyKey === 'new') busyKey = k;
-  if (curTurn && curTurn.k === 'new') curTurn.k = k;
+  rekeyTurn('new', k);
   setDraft(false);
   if (sel === NEW) { sel = p.name; selFile = p.newest ? p.newest.file : null; loadModel({ animate: true }); }
   return true;
@@ -506,8 +510,7 @@ function startRename() {
     if (!r.ok) { toast('Couldn\'t rename: ' + (r.error || 'failed')); return; }
     // the chat file moved with the folder; keep the open conversation under the new name
     if (store['part:' + p.name]) { store['part:' + r.name] = store['part:' + p.name]; delete store['part:' + p.name]; }
-    if (busyKey === 'part:' + p.name) busyKey = 'part:' + r.name;
-    if (curTurn && curTurn.k === 'part:' + p.name) curTurn.k = 'part:' + r.name;
+    rekeyTurn('part:' + p.name, 'part:' + r.name);
     const still = selGen === gen; // nothing else was selected meanwhile
     const keepFile = still && selFile && selFile.startsWith(p.name) ? r.name + selFile.slice(p.name.length) : selFile;
     if (still) { sel = r.name; selFile = keepFile; }
@@ -1452,14 +1455,13 @@ for (const lk of Object.keys(localStorage)) {
 }
 let settings = { model: '', keep: 5, printer: '', notify: true };
 try { settings = await (await fetch('/api/settings', { cache: 'no-store' })).json(); } catch { /* defaults */ }
-let busyKey = null;
-let busyStatus = null, busyBuilding = false, lastTurnEnd = 0; // what Claude is doing now (shown on the viewer); when the last turn ended
+let lastTurnEnd = 0; // when the last Claude turn ended
 
 function makeChat({ msgs, form, input, sendBtn, clearBtn, key, context, onSend, onClear }) {
   const self = {
     render(forceBottom) {
       const k = key(); if (!k) return;
-      const c = getChat(k), busy = busyKey === k, box = $(msgs);
+      const c = getChat(k), working = busy.has(k), box = $(msgs);
       const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
       box.innerHTML = c.msgs.length ? c.msgs.map(m => {
         if (m.role === 'user') return `<div class="m user">${m.images && m.images.length ? `<div class="mimgs">${m.images.map(u => `<img src="${esc(u)}" alt="attached picture">`).join('')}</div>` : ''}${esc(m.text)}</div>`;
@@ -1468,25 +1470,23 @@ function makeChat({ msgs, form, input, sendBtn, clearBtn, key, context, onSend, 
         if (m.role === 'warn') return `<div class="m warn">${esc(m.text)}</div>`;
         if (m.role === 'err') return `<div class="m err">${esc(m.text)}</div>`;
         return `<div class="m note">${esc(m.text)}</div>`;
-      }).join('') + (busy ? '<div class="typing"><i></i><i></i><i></i></div>' : '') : '';
-      if (atBottom || busy || forceBottom) box.scrollTop = box.scrollHeight;
-      const other = busyKey && !busy;
-      $(sendBtn).textContent = busy ? 'Stop' : 'Send';
-      $(sendBtn).classList.toggle('primary', !busy);
-      $(sendBtn).disabled = !!other;
-      $(sendBtn).title = other ? 'Claude is busy with another chat' : '';
+      }).join('') + (working ? '<div class="typing"><i></i><i></i><i></i></div>' : '') : '';
+      if (atBottom || working || forceBottom) box.scrollTop = box.scrollHeight;
+      $(sendBtn).textContent = working ? 'Stop' : 'Send';
+      $(sendBtn).classList.toggle('primary', !working);
     },
     async send(text, pics = []) {
       // turn.k can change mid-turn: a new part's chat moves to the part once Claude saves it
-      const turn = curTurn = { k: key() }, c = getChat(turn.k), save = () => saveChat(turn.k);
+      const turn = { k: key(), status: 'Thinking…', building: false }, c = getChat(turn.k), save = () => saveChat(turn.k);
+      turn.sk = turn.k.startsWith('part:') ? turn.k.slice(5) : '';
       c.msgs.push(pics.length ? { role: 'user', text, images: pics.map(x => x.url) } : { role: 'user', text });
-      busyKey = turn.k; busyStatus = 'Thinking…'; busyBuilding = false; save(); renderChats();
+      busy.set(turn.k, turn); save(); renderChats();
       const message = (text || 'See the attached picture.') + (pics.length ? '\n\n[Attached pictures: ' + pics.map(x => x.path).join(' | ') + ']' : '');
       onSend && onSend();
       let res;
       try {
         res = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message, session: c.session, context: context(), part: turn.k.startsWith('part:') ? turn.k.slice(5) : '' }) });
+          body: JSON.stringify({ message, session: c.session, context: context(), part: turn.sk }) });
         const reader = res.body.getReader(), dec = new TextDecoder(); let buf = '';
         for (;;) {
           const { value, done } = await reader.read(); if (done) break;
@@ -1495,10 +1495,10 @@ function makeChat({ msgs, form, input, sendBtn, clearBtn, key, context, onSend, 
           while ((i = buf.indexOf('\n')) >= 0) {
             const line = buf.slice(0, i); buf = buf.slice(i + 1);
             let ev; try { ev = JSON.parse(line); } catch { continue; }
-            if (ev.t === 'building') { busyBuilding = true; busyStatus = 'Building…'; } // Claude is done asking and starts modelling
-            if (ev.t === 'tool' && /^(Wrote|Edited|Ran) .*\.(py|stl)$/.test(ev.text)) busyBuilding = true; // backup: real modelling has started
-            if (ev.t === 'tool') busyStatus = /^(Wrote|Edited)/.test(ev.text) ? 'Writing script…' : /^Ran/.test(ev.text) ? 'Building ' + ev.text.slice(4) + '…' : /^(Read|Searched)/.test(ev.text) ? 'Reading…' : 'Working…';
-            else if (ev.t === 'text') busyStatus = 'Checking…';
+            if (ev.t === 'building') { turn.building = true; turn.status = 'Building…'; } // Claude is done asking and starts modelling
+            if (ev.t === 'tool' && /^(Wrote|Edited|Ran) .*\.(py|stl)$/.test(ev.text)) turn.building = true; // backup: real modelling has started
+            if (ev.t === 'tool') turn.status = /^(Wrote|Edited)/.test(ev.text) ? 'Writing script…' : /^Ran/.test(ev.text) ? 'Building ' + ev.text.slice(4) + '…' : /^(Read|Searched)/.test(ev.text) ? 'Reading…' : 'Working…';
+            else if (ev.t === 'text') turn.status = 'Checking…';
             if (ev.t === 'session' && ev.id) c.session = ev.id;
             else if (ev.t === 'text') c.msgs.push({ role: 'claude', text: ev.text });
             else if (ev.t === 'tool') c.msgs.push({ role: 'tool', text: ev.text });
@@ -1510,8 +1510,8 @@ function makeChat({ msgs, form, input, sendBtn, clearBtn, key, context, onSend, 
           }
         }
       } catch { c.msgs.push({ role: 'err', text: "Lost the connection to the CAD Parts server." }); }
-      const built = busyBuilding;
-      busyKey = null; busyStatus = null; lastTurnEnd = Date.now(); curTurn = null; save(); renderChats(); load();
+      const built = turn.building;
+      busy.delete(turn.k); lastTurnEnd = Date.now(); save(); renderChats(); load();
       if (!document.hasFocus() && settings.notify) { // you're in another window: Windows notification
         const last = [...c.msgs].reverse().find(m => m.role === 'claude' || m.role === 'err');
         const who = turn.k === 'new' ? 'new part' : pretty(turn.k.slice(5));
@@ -1522,8 +1522,12 @@ function makeChat({ msgs, form, input, sendBtn, clearBtn, key, context, onSend, 
   };
   $(form).onsubmit = async e => {
     e.preventDefault();
-    if (busyKey && busyKey === key()) { post('/api/chat/stop'); return; }
-    if (busyKey) return;
+    if (input === 'ein' && mic.state !== 'idle') { // sending ends dictation: no second click on the mic
+      if (mic.state !== 'rec') return; // still starting, or already finishing
+      await micFinish(true);
+    }
+    const running = busy.get(key());
+    if (running) { post('/api/chat/stop?part=' + encodeURIComponent(running.sk)); return; }
     const text = $(input).value.trim(); if (!text && !pending.length) return;
     const files = pending.splice(0); renderPending();
     $(input).value = '';
@@ -1539,7 +1543,7 @@ function makeChat({ msgs, form, input, sendBtn, clearBtn, key, context, onSend, 
   };
   $(input).onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $(form).requestSubmit(); } };
   $(clearBtn).onclick = async () => {
-    const k = key(); if (!k || busyKey === k) return;
+    const k = key(); if (!k || busy.has(k)) return;
     if (getChat(k).msgs.length && !await askConfirm({ title: 'Clear this chat?', text: 'Claude starts fresh next time. Your part files stay.', ok: 'Clear' })) return;
     store[k] = { session: null, msgs: [] }; saveChat(k); self.render();
     onClear && onClear();
@@ -1734,16 +1738,17 @@ $('eMic').onclick = async () => {
     micShow('rec', "Listening… click the mic when you're done");
     box.focus();
     mic.poll = setInterval(micPoll, 350);
-  } else if (mic.state === 'rec') {
-    micShow('busy', 'Finishing…');
-    mic.timer = setTimeout(() => { $('eMicHint').textContent = 'Still working (the first time downloads the speech model)…'; }, 8000);
-    const r = await post('/api/dictate?what=stop');
-    micShow('idle');
-    if (!r.ok) toast(r.error || 'Dictation failed');
-    else { micRender(r.text || ''); if (!r.text) toast("Didn't catch anything"); }
-    $('ein').focus();
-  }
+  } else if (mic.state === 'rec') await micFinish();
 };
+async function micFinish(sending) { // stop listening and put the final words in the box (also done by Send)
+  micShow('busy', 'Finishing…');
+  mic.timer = setTimeout(() => { $('eMicHint').textContent = 'Still working (the first time downloads the speech model)…'; }, 8000);
+  const r = await post('/api/dictate?what=stop');
+  micShow('idle');
+  if (!r.ok) toast(r.error || 'Dictation failed');
+  else { micRender(r.text || ''); if (!r.text && !sending) toast("Didn't catch anything"); }
+  $('ein').focus();
+}
 addEventListener('keydown', e => { // Esc while listening: throw the dictated words away
   if (e.key === 'Escape' && mic.state === 'rec' && !micKey.setting) { e.stopImmediatePropagation(); e.preventDefault(); micShow('idle'); micRender(''); post('/api/dictate?what=cancel'); }
 }, true);
@@ -2064,9 +2069,10 @@ $('bNew').onclick = () => newPart();
 function renderChats() {
   editChat.render();
   // working animation on the viewer when it shows the part (or new part) Claude is working on
-  homeViewer.setBusy(busyKey && busyKey === chatKey(sel) ? busyStatus : null, busyBuilding);
-  $('eHint').textContent = busyKey && busyKey !== chatKey(sel)
-    ? 'Working on ' + (busyKey === 'new' ? 'the new part' : pretty(busyKey.slice(5))) + '…' : '';
+  const here = busy.get(chatKey(sel));
+  homeViewer.setBusy(here ? here.status : null, !!here && here.building);
+  const others = [...busy.keys()].filter(k => k !== chatKey(sel)).map(k => k === 'new' ? 'the new part' : pretty(k.slice(5)));
+  $('eHint').textContent = others.length ? (here ? 'Also working on ' : 'Working on ') + others.join(', ') + '…' : '';
 }
 
 editChat.render(true);
