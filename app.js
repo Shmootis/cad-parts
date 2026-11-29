@@ -324,6 +324,18 @@ $('sortMenu').onclick = e => {
   $('sortMenu').hidden = true; $('sortBtn').classList.remove('on'); renderCards();
 };
 document.addEventListener('click', e => { if (!$('sortMenu').hidden && !e.target.closest('.sortdd')) { $('sortMenu').hidden = true; $('sortBtn').classList.remove('on'); } });
+// A spinner on the card of every part Claude is working on right now (several chats can run at once).
+function paintBusyCards() {
+  $('cards').querySelectorAll('.card').forEach(c => {
+    const t = busy.get(c.dataset.n === NEW ? 'new' : 'part:' + c.dataset.n), thumb = c.querySelector('.thumb');
+    let b = thumb.querySelector('.cbusy');
+    if (!t) { if (b) b.remove(); return; }
+    if (!b) { b = document.createElement('div'); b.className = 'cbusy'; b.innerHTML = '<i></i><span></span>'; thumb.appendChild(b); }
+    const label = t.building ? 'Building…' : 'Working…';
+    if (b.lastChild.textContent !== label) b.lastChild.textContent = label;
+    b.title = 'Claude is working on this part';
+  });
+}
 function renderCards() {
   const q = $('search').value.trim();
   const pool = data.parts;
@@ -369,6 +381,7 @@ function renderCards() {
     c.ondblclick = () => { select(c.dataset.n); setList(false); };
     c.onkeydown = e => { if (e.key === 'Enter') select(c.dataset.n); };
   });
+  paintBusyCards();
   $('cards').querySelectorAll('.cdel').forEach(b => b.onclick = e => { e.stopPropagation(); b.dataset.n === NEW ? discardDraft() : deleteItem(b.dataset.n); });
   $('cards').querySelectorAll('.cfav').forEach(b => b.onclick = e => { e.stopPropagation(); toggleFav(b.dataset.n); });
   $('cards').querySelectorAll('h3[data-cat] .catact button').forEach(b => b.onclick = e => {
@@ -2070,6 +2083,7 @@ function renderChats() {
   editChat.render();
   // working animation on the viewer when it shows the part (or new part) Claude is working on
   const here = busy.get(chatKey(sel));
+  paintBusyCards();
   homeViewer.setBusy(here ? here.status : null, !!here && here.building);
   const others = [...busy.keys()].filter(k => k !== chatKey(sel)).map(k => k === 'new' ? 'the new part' : pretty(k.slice(5)));
   $('eHint').textContent = others.length ? (here ? 'Also working on ' : 'Working on ') + others.join(', ') + '…' : '';
