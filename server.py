@@ -312,6 +312,57 @@ def worker_up() -> bool:
         return False
 
 
+# ---------------------------------------------------------------- dictation
+# The chat's mic button: dictworker.py records from the microphone and turns it into text on this PC
+# (Whisper "base"). The first use downloads the speech libraries and the model (~250 MB in all).
+DICT_DIR = LOCAL_DATA / "speech"  # the downloaded model, this PC only
+DICT_WITH = ["--with", "faster-whisper==1.2.1", "--with", "sounddevice==0.5.6"]  # pinned: update on purpose, then test
+_dict = {"proc": None}
+_dict_lock = threading.Lock()  # one request at a time talks to the worker
+
+
+def _dict_stop_worker() -> None:
+    p, _dict["proc"] = _dict["proc"], None
+    if p and p.poll() is None:
+        _kill_tree(p)
+
+
+def dictate(cmd: str) -> dict:
+    """start / poll / stop / cancel a recording. 'poll' answers the text so far, 'stop' the final text."""
+    if cmd not in ("start", "poll", "stop", "cancel"):
+        return {"ok": False, "error": "unknown command"}
+    with _dict_lock:
+        p = _dict["proc"]
+        if not (p and p.poll() is None):
+            if cmd != "start":
+                return {"ok": True, "text": "", "rec": False}  # nothing is recording
+            uv = find_uv()
+            if not uv:
+                return {"ok": False, "error": "uv isn't installed. Open Settings → Check setup."}
+            try:
+                DICT_DIR.mkdir(parents=True, exist_ok=True)
+                log = open(LOCAL_DATA / "dictation.log", "w", encoding="utf-8", errors="replace")
+                p = subprocess.Popen([uv, "run", "--python", "3.12", *DICT_WITH, "python",
+                                      str(APP_DIR / "dictworker.py"), str(DICT_DIR)], cwd=str(APP_DIR),
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
+                                     text=True, encoding="utf-8", errors="replace")
+            except OSError as e:
+                return {"ok": False, "error": f"Dictation couldn't start ({e.strerror or e})"}
+            _dict["proc"] = p
+        try:
+            p.stdin.write(json.dumps({"cmd": cmd}) + "\n")
+            p.stdin.flush()
+            line = p.stdout.readline()  # 'start' waits here while the first use downloads the libraries
+            reply = json.loads(line) if line else None
+        except (OSError, ValueError):
+            reply = None
+        if not isinstance(reply, dict):
+            _dict_stop_worker()
+            return {"ok": False, "error": "Dictation stopped unexpectedly. Check your internet connection (the first "
+                                          "use downloads it) and try again."}
+        return reply
+
+
 _auth_cache = {"t": 0.0, "v": None}
 _account = {"id": ""}  # fingerprint of the signed-in Claude account's email (see account_id); never sent to the page
 
@@ -800,7 +851,7 @@ def scan() -> dict:
         return {"setup": True}
     merge_sync_copies()
     st = load_state()
-    favs, cats = set(st["favorites"]), st["categories"]
+    favs, cats, colors = set(st["favorites"]), st["categories"], st["colors"]
     parts = []
     try:
         dirs = sorted(ROOT.iterdir(), key=lambda x: x.name.lower())
@@ -850,12 +901,14 @@ def scan() -> dict:
             "newest": newest,
             "fav": d.name in favs,
             "category": cats.get(d.name, ""),
+            "color": colors.get(d.name, ""),
             "other": sorted(other),
             "notes": notes,
             **(notes_fields(notes) or printer_from_files(other, models)),
         })
     sig = (str(sum(p["latest"] for p in parts)) + str(sum(p["versions"] for p in parts)) + str(len(parts))
-           + "|" + ",".join(sorted(favs)) + "|" + json.dumps(cats, sort_keys=True))
+           + "|" + ",".join(sorted(favs)) + "|" + json.dumps(cats, sort_keys=True)
+           + "|" + json.dumps(colors, sort_keys=True))
     names = {p["name"] for p in parts}
     categories = sorted({c for n, c in cats.items() if c and n in names}, key=str.lower)
     return {"root": str(ROOT), "parts": parts, "categories": categories, "sig": sig, "now": time.time()}
@@ -964,7 +1017,7 @@ ALLOWED_TOOLS = [
 ]
 CHAT_PROMPT_BASE = f"""You are running headless inside the user's CAD Parts dashboard, a local web app with a chat panel next to a 3D viewer.
 - You cannot ask for tool permissions. Only these work: reading/searching files, creating and editing files inside the parts folder (your working directory), and shell commands that start exactly with `{FAST_RUN}` (preferred) or `{UV_PREFIX} python`. Run commands from the parts folder; no `cd`, no `&&`. Anything else is denied. If a task needs more, say so briefly and suggest a regular Claude Code session.
-- Run part scripts with `{FAST_RUN} <part>/<part>_vN.py`. It behaves like `python script.py` but on a warm worker with build123d already loaded (~0.4 s instead of ~11 s), so iterate freely: run, check the printed numbers, fix, and re-run. Have scripts print key dimensions or volumes so you can verify them without extra tools.
+- Run part scripts with `{FAST_RUN} <part>/<part>_vN.py`. It behaves like `python script.py` but on a warm worker with build123d already loaded (~0.4 s instead of ~11 s), so iterate freely: run, check the printed numbers, fix, and re-run. Use that command exactly as written here, even if an earlier message in this chat or a memory note shows a different path to run.py: the path differs between PCs and between copies of the app, and any other path is denied. Have scripts print key dimensions or volumes so you can verify them without extra tools.
 - Follow the project's CLAUDE.md and memory as usual (ask which printer for a new part, one folder per part, notes.md, versioned file names `<part>_vN_<desc>.stl`, STL only).
 - ONE PART = ONE VERSION HISTORY. Every version you save is ONE model file, `<part>_vN_<desc>.stl`, containing ALL the pieces of that part laid out side by side on the build plate (not overlapping, each in its print orientation). Never start a second file series inside a part folder (no `<part>_hook_vN`, `<part>_cup_vN`, …): the app shows each part's versions as one timeline.
 - If the user asks to split a piece off, make something separately, or a piece clearly becomes its own design, create a NEW part folder (`<new-part>/` with `<new-part>_v1_<desc>.py/.stl` and its own notes.md) instead of a new series in the current folder. Name it after the original (e.g. `sanding-holder-cup`) and say its name in your reply; the app files it next to the original automatically.
@@ -1108,6 +1161,8 @@ def load_state() -> dict:
         st.pop(retired, None)
     st.setdefault("favorites", [])
     st.setdefault("categories", {})
+    if not isinstance(st.get("colors"), dict):
+        st["colors"] = {}  # part name -> "#rrggbb": the colour its model is shown in (viewer only, not in the files)
     s = st.setdefault("settings", {})
     s.setdefault("model", st.get("model") or "")  # "" = Claude Code's default
     try:
@@ -1183,6 +1238,8 @@ def merge_sync_copies() -> list[str]:
                 st[key] = sorted(set(st.get(key, [])) | set(other.get(key) or []))
             for k, v in (other.get("categories") or {}).items():
                 st["categories"].setdefault(k, v)
+            for k, v in (other.get("colors") or {}).items():
+                st["colors"].setdefault(k, v)
             names = {x["name"].lower() for x in st["settings"]["printers"]}
             extra = [x for x in clean_printers((other.get("settings") or {}).get("printers")) if x["name"].lower() not in names]
             st["settings"]["printers"] = (st["settings"]["printers"] + extra)[:12]
@@ -1393,10 +1450,13 @@ def _move_meta(old: str, new: str, copy: bool = False) -> None:
             st["favorites"].append(new)
         if old in st["categories"]:
             st["categories"][new] = st["categories"][old]
+        if old in st["colors"]:
+            st["colors"][new] = st["colors"][old]
         if not copy:
             st["favorites"] = [n for n in st["favorites"] if n != old]
             if old != new:
                 st["categories"].pop(old, None)
+                st["colors"].pop(old, None)
             kept = []
             for k in st.get("kept", []):  # "old/old_v2.stl" -> "new/new_v2.stl", the way the files were renamed
                 folder, _, name = k.partition("/")
@@ -1511,6 +1571,12 @@ def set_meta(name: str, body: dict) -> dict:
                 st["categories"][name] = same or c
             else:
                 st["categories"].pop(name, None)
+        if "color" in body:
+            c = str(body["color"] or "").strip().lower()
+            if re.fullmatch(r"#[0-9a-f]{6}", c):
+                st["colors"][name] = c
+            else:
+                st["colors"].pop(name, None)  # back to the default grey
     update_state(fn)
     return {"ok": True, "sig": scan()["sig"]}
 
@@ -2627,8 +2693,11 @@ class Handler(BaseHTTPRequestHandler):
             if p and p.poll() is None:
                 _kill_tree(p)
             return self.json({"ok": True})
+        if u.path == "/api/dictate":
+            return self.json(dictate(q.get("what", [""])[0]))
         if u.path == "/api/quit":
             self.json({"ok": True})
+            _dict_stop_worker()
             threading.Thread(target=self.server.shutdown, daemon=True).start()
             return
         self.send(404, b"not found", "text/plain")

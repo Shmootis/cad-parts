@@ -50,6 +50,7 @@ Source: "app.js"; DestDir: "{app}"; Flags: ignoreversion
 Source: "app.css"; DestDir: "{app}"; Flags: ignoreversion
 Source: "run.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "cadworker.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dictworker.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "version.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "cadparts.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Start CAD Parts.cmd"; DestDir: "{app}"; Flags: ignoreversion

@@ -21,6 +21,7 @@ On first start, CAD Parts checks for the free tools it uses and helps install an
 | Git for Windows | Claude Code uses it to run commands on Windows |
 | uv + Python + build123d | the CAD engine (downloaded automatically, a few hundred MB the first time) |
 | Blender, Bambu Studio *(optional)* | the "Open in…" buttons |
+| Speech model *(optional)* | dictation in the chat; downloaded the first time you use the mic (about 250 MB) |
 
 ## Your parts
 

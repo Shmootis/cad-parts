@@ -392,6 +392,7 @@ function md(t) {
 }
 function renderDetail() {
   const draft = sel === NEW, p = draft ? null : part(sel);
+  if (!setColor.picking) mat.color.set((p && p.color) || PART_COLOR);
   $('tabDetails').hidden = draft;
   $('ein').placeholder = draft ? 'Describe a new part…' : 'What should change?';
   $('dMenu').hidden = $('owWrap').hidden = !p;
@@ -543,6 +544,12 @@ function openPmenu(cats) { // cats: straight to the category list
     m.innerHTML = PMENU_HTML;
     const p = part(sel), fb = m.querySelector('[data-a=fav]');
     if (fb) fb.innerHTML = mi('star', p && p.fav ? 'Remove from Favorites' : 'Add to Favorites');
+    const cur = (p && p.color) || '', custom = cur && !COLORS.some(([c]) => c === cur);
+    $('pColors').innerHTML = COLORS.map(([c, n]) => `<button type="button" data-color="${c}" title="${n}" class="${c === cur ? 'cur' : ''}" style="--c:${c || PART_COLOR};background:${c || PART_COLOR}"></button>`).join('')
+      + `<label title="Another colour" class="${custom ? 'cur' : ''}"><input type="color" id="pColorPick" value="${cur || PART_COLOR}"></label>`;
+    const pick = $('pColorPick'); // the colour dialog: the model follows it live, saved when it closes
+    pick.oninput = () => { setColor.picking = true; mat.color.set(pick.value); };
+    pick.onchange = () => { setColor.picking = false; setColor(sel, pick.value); $('pmenu').hidden = true; };
     m.hidden = false; return;
   }
   const p = part(sel); if (!p) return;
@@ -561,12 +568,22 @@ $('pmenu').onclick = e => {
   const b = e.target.closest('button'); if (!b || b.closest('.catnew') && !b.dataset.catnew) return;
   if (b.dataset.a === 'cat') return openPmenu(true);
   if (b.dataset.a === 'fav') { $('pmenu').hidden = true; if (sel && sel !== NEW) toggleFav(sel); return; }
+  if (b.dataset.color !== undefined) { $('pmenu').hidden = true; setColor(sel, b.dataset.color); return; }
   if (b.dataset.catnew) { setCategory(sel, $('catNew').value); $('pmenu').hidden = true; return; }
   if (b.dataset.cat !== undefined) { setCategory(sel, b.dataset.cat); $('pmenu').hidden = true; return; }
   $('pmenu').hidden = true;
   if (b.dataset.a === 'dup') duplicatePart();
   else if (b.dataset.a === 'delete' && sel && sel !== NEW) deleteItem(sel);
 };
+// The colour a part's model is shown in (viewer and picture only: the files have no colour). '' = the default grey.
+const COLORS = [['', 'Default'], ['#f2f2ee', 'White'], ['#8a8d91', 'Grey'], ['#2a2a2c', 'Black'], ['#d6362f', 'Red'], ['#f07f1c', 'Orange'],
+  ['#f2c531', 'Yellow'], ['#3fa34d', 'Green'], ['#2f6fd6', 'Blue'], ['#7d4fc4', 'Purple']];
+async function setColor(name, c) {
+  const p = part(name); if (!p) return;
+  p.color = c; renderAll(); queueThumbs(); // at once; the server keeps it in state.json
+  const r = await postJSON(`/api/meta?path=${encodeURIComponent(name)}`, { color: c });
+  if (r.ok) data.sig = r.sig; else { toast('Couldn\'t save'); data.sig = ''; load(); }
+}
 async function setCategory(name, c) {
   const p = part(name); if (!p || name === NEW) return;
   c = (c || '').replace(/\s+/g, ' ').trim().slice(0, 32);
@@ -680,7 +697,8 @@ $('sSlicer').onchange = saveDefaultApps;
 
 // ---------- shared 3D helpers ----------
 // Look: studio environment reflections + filmic tone mapping, crisp dark feature edges, soft contact shadow.
-const mat = new THREE.MeshStandardMaterial({ color: '#c9c6bf', roughness: 0.5, metalness: 0.04, envMapIntensity: 0.6 });
+const PART_COLOR = '#c9c6bf'; // the default grey; a part can have its own colour (part menu), shown in the viewer and its picture
+const mat = new THREE.MeshStandardMaterial({ color: PART_COLOR, roughness: 0.5, metalness: 0.04, envMapIntensity: 0.6 });
 const EDGE_COLOR = new THREE.Color('#34332f');
 const edgeMat = new THREE.LineBasicMaterial({ color: EDGE_COLOR, transparent: true, opacity: 0.55 });
 const SHARED = new Set([mat, edgeMat]); // never disposed
@@ -737,7 +755,7 @@ const tRenderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preser
 tRenderer.setSize(TW, TH, false);
 const tScene = new THREE.Scene(); addLights(tScene); setupRenderer(tRenderer, tScene);
 const tCam = new THREE.PerspectiveCamera(32, TW / TH, 0.1, 20000);
-const thumbKey = p => `4|${p.newest.file}|${p.newest.mtime}|${p.newest.size}`;
+const thumbKey = p => `4|${p.newest.file}|${p.newest.mtime}|${p.newest.size}` + (p.color ? '|' + p.color : '');
 const thumbStoreKey = name => `thumb:${profId}:${name}`; // per profile: two profiles can have parts with the same name
 const thumbMem = new Map(); // pictures that didn't fit in storage: still shown this session
 function thumbCached(p) {
@@ -773,8 +791,10 @@ async function pumpThumbs() {
       const h = homeView(size, tCam.fov, TW / TH, 1.02);
       tCam.position.copy(h.pos); tCam.near = maxD / 100; tCam.far = maxD * 100;
       tCam.lookAt(h.target); tCam.updateProjectionMatrix();
+      const shown = mat.color.getHex(); mat.color.set(p.color || PART_COLOR); // the shared material, in this part's colour
       tRenderer.render(tScene, tCam);
       url = tRenderer.domElement.toDataURL('image/webp', 0.85);
+      mat.color.setHex(shown);
       tScene.remove(holder); geo.dispose();
       saveThumb(p, url);
     } catch { url = null; }
@@ -1633,6 +1653,157 @@ for (const t of ['tabEdit', 'detail']) {
   $(t).addEventListener('dragleave', e => { if (!$(t).contains(e.relatedTarget)) $('tabEdit').classList.remove('dragging'); });
   $(t).addEventListener('drop', e => { if (!e.dataTransfer.files.length) return; e.preventDefault(); $('tabEdit').classList.remove('dragging'); addPictures([...e.dataTransfer.files]); });
 }
+// ---------- right-click in the chat or a text box: Copy / Paste / Select All ----------
+const appApi = () => window.pywebview && window.pywebview.api;
+const isBox = el => !!el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && /^(text|search|)$/.test(el.type)));
+async function clipboardText() {
+  const api = appApi();
+  if (api && api.clipboard_text) { try { return await api.clipboard_text() || ''; } catch { return ''; } }
+  try { return await navigator.clipboard.readText(); } catch { return ''; }
+}
+function closeCtx() { document.querySelector('.ctxmenu')?.remove(); }
+addEventListener('contextmenu', e => {
+  closeCtx();
+  const box = isBox(e.target) ? e.target : null, msgs = e.target.closest?.('.cmsgs');
+  if (!box && !msgs) return;
+  e.preventDefault();
+  const hasSel = box ? box.selectionStart !== box.selectionEnd : !getSelection().isCollapsed;
+  const m = Object.assign(document.createElement('div'), { className: 'menu ctxmenu' });
+  const item = (label, on, fn) => {
+    const b = Object.assign(document.createElement('button'), { type: 'button', textContent: label, disabled: !on });
+    b.onclick = () => { closeCtx(); fn(); };
+    m.append(b);
+  };
+  item('Copy', hasSel, () => document.execCommand('copy'));
+  if (box) item('Paste', !box.readOnly && !box.disabled, async () => {
+    const t = await clipboardText(); if (!t) return;
+    box.focus(); box.setRangeText(t, box.selectionStart, box.selectionEnd, 'end');
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  item('Select All', true, () => { if (box) { box.focus(); box.select(); } else getSelection().selectAllChildren(msgs); });
+  m.onmousedown = ev => ev.preventDefault(); // keep the selection and the focus where they are
+  document.body.append(m);
+  m.style.left = Math.max(6, Math.min(e.clientX, innerWidth - m.offsetWidth - 6)) + 'px';
+  m.style.top = Math.max(6, Math.min(e.clientY, innerHeight - m.offsetHeight - 6)) + 'px';
+});
+addEventListener('mousedown', e => { if (!e.target.closest?.('.ctxmenu')) closeCtx(); }, true);
+addEventListener('keydown', e => { // Esc closes just the menu, not the chat behind it
+  if (e.key === 'Escape' && document.querySelector('.ctxmenu')) { e.stopImmediatePropagation(); e.preventDefault(); closeCtx(); }
+}, true);
+addEventListener('blur', closeCtx);
+$('emsgs').addEventListener('scroll', closeCtx);
+
+// ---------- dictation: click the mic and talk; the words appear in the chat box as you say them ----------
+// (the app turns the speech into text on this PC; click the mic again to finish, Esc to throw it away)
+const mic = { state: 'idle', timer: 0, poll: 0, asking: false, before: '', after: '' }; // idle -> starting -> rec -> busy -> idle
+function micShow(state, hint = '') {
+  mic.state = state; clearTimeout(mic.timer);
+  if (state !== 'rec') { clearInterval(mic.poll); mic.poll = 0; }
+  $('eMic').classList.toggle('rec', state === 'rec');
+  $('eMic').classList.toggle('wait', state === 'starting' || state === 'busy');
+  const k = micKey();
+  $('eMic').title = (state === 'rec' ? 'Finish dictating' : 'Dictate: click, talk, click again') + (k ? ` (${keyName(k)})` : '');
+  $('eMicHint').textContent = hint;
+}
+function micRender(text) { // the dictated words sit between what was before and after the cursor
+  const box = $('ein');
+  const t = text ? (mic.before && !/\s$/.test(mic.before) ? ' ' : '') + text + (mic.after && !/^\s/.test(mic.after) ? ' ' : '') : '';
+  if (box.value === mic.before + t + mic.after) return;
+  box.value = mic.before + t + mic.after;
+  box.setSelectionRange((mic.before + t).length, (mic.before + t).length);
+  box.scrollTop = box.scrollHeight;
+  box.dispatchEvent(new Event('input', { bubbles: true }));
+}
+async function micPoll() {
+  if (mic.asking || mic.state !== 'rec') return;
+  mic.asking = true;
+  const r = await post('/api/dictate?what=poll');
+  mic.asking = false;
+  if (mic.state !== 'rec' || !r.ok) return;
+  micRender(r.text || '');
+  $('eMicHint').textContent = r.ready === false ? 'Listening… (getting the speech model, first time only)' : "Listening… click the mic when you're done";
+}
+$('eMic').onclick = async () => {
+  if (mic.state === 'idle') {
+    const box = $('ein');
+    mic.before = box.value.slice(0, box.selectionStart); mic.after = box.value.slice(box.selectionEnd);
+    micShow('starting', 'Starting the microphone…');
+    mic.timer = setTimeout(() => { $('eMicHint').textContent = 'Getting dictation ready (the first time downloads it, a minute or two)…'; }, 4000);
+    const r = await post('/api/dictate?what=start');
+    if (!r.ok) { micShow('idle'); toast(r.error || "Dictation couldn't start"); return; }
+    micShow('rec', "Listening… click the mic when you're done");
+    box.focus();
+    mic.poll = setInterval(micPoll, 350);
+  } else if (mic.state === 'rec') {
+    micShow('busy', 'Finishing…');
+    mic.timer = setTimeout(() => { $('eMicHint').textContent = 'Still working (the first time downloads the speech model)…'; }, 8000);
+    const r = await post('/api/dictate?what=stop');
+    micShow('idle');
+    if (!r.ok) toast(r.error || 'Dictation failed');
+    else { micRender(r.text || ''); if (!r.text) toast("Didn't catch anything"); }
+    $('ein').focus();
+  }
+};
+addEventListener('keydown', e => { // Esc while listening: throw the dictated words away
+  if (e.key === 'Escape' && mic.state === 'rec' && !micKey.setting) { e.stopImmediatePropagation(); e.preventDefault(); micShow('idle'); micRender(''); post('/api/dictate?what=cancel'); }
+}, true);
+addEventListener('pagehide', () => { if (mic.state !== 'idle') beacon('/api/dictate?what=cancel', ''); });
+
+// The dictation key (Settings): one key press starts the mic, the same key stops it. Kept on this PC.
+// Any key that doesn't type or move the cursor can be used: F keys, Scroll Lock, Pause, Insert, Caps Lock,
+// a tap of Ctrl / Alt / Shift on its own (stored as e.g. "ControlRight"), or anything held with Ctrl or Alt.
+const MIC_KEY_DEFAULT = 'F9';
+const MODS = ['Control', 'Shift', 'Alt', 'Meta'];
+const TYPING_KEYS = ['Enter', 'Tab', 'Backspace', 'Delete', 'Escape', 'Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'];
+const micKey = () => { const v = localStorage.getItem('cad-mic-key'); return v === null ? MIC_KEY_DEFAULT : v; }; // '' = none
+function keyCombo(e) { // "Ctrl+Shift+M", "F9", "ScrollLock"; '' while only Ctrl/Shift/Alt/Win is down
+  if (MODS.includes(e.key)) return '';
+  const k = e.key === ' ' ? 'Space' : e.key.length === 1 ? e.key.toUpperCase() : e.key;
+  return (e.ctrlKey ? 'Ctrl+' : '') + (e.altKey ? 'Alt+' : '') + (e.shiftKey ? 'Shift+' : '') + k;
+}
+const keyName = k => k.replace(/^(Control|Shift|Alt)(Left|Right)$/, (m, key, side) => `${side} ${key === 'Control' ? 'Ctrl' : key}`)
+  .replace(/(Scroll|Caps|Num)Lock/, '$1 Lock').replace('ContextMenu', 'Menu').replace(/(Page)(Up|Down)/, '$1 $2').replace(/\+/g, ' + ');
+function paintMicKey() {
+  const k = micKey();
+  $('sMicKey').textContent = micKey.setting ? 'Press a key…' : k ? keyName(k) : 'None';
+  $('sMicKeyInfo').textContent = micKey.setting ? 'Esc cancels, Backspace removes the key' : 'Starts and stops the mic in the chat';
+  $('kMic').textContent = k ? keyName(k) : '(none)';
+  if (mic.state !== 'rec') $('eMic').title = 'Dictate: click, talk, click again' + (k ? ` (${keyName(k)})` : '');
+}
+function micKeySet(v) { if (v !== null) localStorage.setItem('cad-mic-key', v); micKey.setting = false; paintMicKey(); }
+function micKeyFire() {
+  if (!$('ask').hidden || !$('setup').hidden || !$('checks').hidden) return; // a dialog is open
+  if (!$('ein').offsetParent) { toast('Open a part\'s chat first (Edit Part)'); return; }
+  $('eMic').click();
+}
+$('sMicKey').onclick = () => { micKey.setting = !micKey.setting; micKey.lone = ''; paintMicKey(); };
+addEventListener('keydown', e => {
+  // Ctrl / Alt / Shift pressed on its own counts when it's let go again with nothing else pressed (see keyup)
+  micKey.lone = MODS.includes(e.key) && !e.repeat ? e.code : e.repeat ? micKey.lone : '';
+  if (micKey.setting) { // Settings is waiting for the new key
+    const c = keyCombo(e); if (!c) return;
+    e.stopImmediatePropagation(); e.preventDefault();
+    if (c === 'Escape') return micKeySet(null);
+    if (c === 'Backspace' || c === 'Delete') return micKeySet('');
+    if (!e.ctrlKey && !e.altKey && (e.key.length === 1 || TYPING_KEYS.includes(c.replace('Shift+', '')))) { // it would fire while typing a message
+      toast('That key types or moves the cursor. Use another key, or hold Ctrl or Alt with it'); return;
+    }
+    return micKeySet(c);
+  }
+  const k = micKey();
+  if (!k || e.repeat || keyCombo(e) !== k) return;
+  e.stopImmediatePropagation(); e.preventDefault();
+  micKeyFire();
+}, true);
+addEventListener('keyup', e => {
+  const lone = micKey.lone === e.code && MODS.includes(e.key) ? e.code : ''; micKey.lone = '';
+  if (!lone || e.key === 'Meta') return; // the Windows key on its own belongs to the Start menu
+  if (micKey.setting) { e.stopImmediatePropagation(); micKeySet(lone); }
+  else if (micKey() === lone) { e.stopImmediatePropagation(); micKeyFire(); }
+}, true);
+addEventListener('blur', () => { micKey.lone = ''; });
+paintMicKey();
+
 $('emsgs').addEventListener('click', e => { // click a picture in the chat: full size
   const img = e.target.closest('.mimgs img'); if (!img) return;
   const lb = Object.assign(document.createElement('div'), { className: 'lightbox' });
@@ -1643,6 +1814,7 @@ $('emsgs').addEventListener('click', e => { // click a picture in the chat: full
 // ---------- settings ----------
 function openSettings(force) {
   const panel = $('settings');
+  micKey.setting = false; paintMicKey();
   if (!force && !panel.hidden) { closePanels(); return; }
   closePanels();
   $('sModel').value = settings.model || ''; $('sKeep').value = settings.keep || 5;
@@ -1803,6 +1975,7 @@ document.addEventListener('click', e => { if (!$('profMenu').hidden && !$('profM
 $('setClose').onclick = () => closePanels();
 document.addEventListener('click', e => { if (!$('settings').hidden && !$('settings').contains(e.target)) closePanels(); });
 function closePanels() { // anything open on top? close it and say so
+  if (micKey.setting) { micKey.setting = false; paintMicKey(); }
   let any = false;
   for (const panel of ['settings', 'trash']) if (!$(panel).hidden) { $(panel).hidden = true; any = true; }
   if (!$('pmenu').hidden) { $('pmenu').hidden = true; any = true; }

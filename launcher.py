@@ -59,6 +59,12 @@ user32.GetWindow.argtypes = (wintypes.HWND, wintypes.UINT)
 user32.ShowWindow.argtypes = (wintypes.HWND, ctypes.c_int)
 user32.SetForegroundWindow.argtypes = (wintypes.HWND,)
 user32.IsZoomed.argtypes = (wintypes.HWND,)
+user32.OpenClipboard.argtypes = (wintypes.HWND,)
+user32.GetClipboardData.restype = wintypes.HANDLE
+user32.GetClipboardData.argtypes = (wintypes.UINT,)
+kernel32.GlobalLock.restype = ctypes.c_void_p
+kernel32.GlobalLock.argtypes = (wintypes.HANDLE,)
+kernel32.GlobalUnlock.argtypes = (wintypes.HANDLE,)
 
 
 def server_up():
@@ -211,6 +217,22 @@ class Api:
         r = self._win.create_file_dialog(kind, directory=str(Path.home() / "Downloads"), file_types=("CAD Parts file (*.zip)",))
         return r[0] if r else None
 
+    def clipboard_text(self):
+        """The clipboard's text, for the page's right-click Paste (the page may not read the clipboard itself)."""
+        if not user32.OpenClipboard(None):
+            return ""
+        try:
+            h = user32.GetClipboardData(13)  # CF_UNICODETEXT
+            p = kernel32.GlobalLock(h) if h else None
+            if not p:
+                return ""
+            try:
+                return ctypes.wstring_at(p)
+            finally:
+                kernel32.GlobalUnlock(h)
+        finally:
+            user32.CloseClipboard()
+
 
 def focus_existing():
     """Second launch: bring the open window to the front instead of opening another one."""
@@ -316,7 +338,7 @@ def main():
     api = Api()
     win = webview.create_window(TITLE, html=LOADING, width=g["width"], height=g["height"], **pos,
                                 min_size=(1000, 650), maximized=g["maximized"], background_color="#121211",
-                                js_api=api)
+                                js_api=api, text_select=True)  # the page's CSS says what can be selected
     api._win = win
 
     # remember the last normal (not maximized) size and position, and whether it was maximized

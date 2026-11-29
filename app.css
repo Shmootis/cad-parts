@@ -45,6 +45,21 @@ main{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(400px,1fr);height
 .splitter::after{content:"";position:absolute;top:50%;left:2px;width:6px;height:36px;margin-top:-18px;border-radius:3px;background:#3a3a37;transition:background .12s}
 .splitter:hover::before,.splitter.drag::before,.splitter:hover::after,.splitter.drag::after{background:var(--accent)}
 body.resizing{cursor:col-resize;user-select:none}
+/* only chat text and text boxes can be selected (and copied); buttons, cards and labels can't */
+body{user-select:none}
+.cmsgs .m,input,textarea{user-select:text}
+#sMicKey{min-width:84px}
+/* part menu: the colour the model is shown in */
+.menu .pcolors{display:flex;flex-wrap:wrap;gap:6px;padding:8px 10px 6px;max-width:230px}
+.menu .pcolors button,.menu .pcolors label{width:20px;height:20px;padding:0;border-radius:50%;border:1px solid #55554f;cursor:pointer;flex:none;position:relative}
+.menu .pcolors button.cur,.menu .pcolors label.cur{outline:2px solid #8fb8ef;outline-offset:2px}
+.menu .pcolors button:hover{background:var(--c)}
+.menu .pcolors label{background:conic-gradient(#e33,#ee3,#3c3,#3cc,#33e,#c3c,#e33);overflow:hidden}
+.menu .pcolors label input{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%;padding:0;border:0}
+.attbtn.rec{color:#fff;background:#b3261e;border-color:#b3261e;animation:micpulse 1.4s infinite}
+.attbtn.wait{opacity:.5}
+@keyframes micpulse{50%{background:#7d1a15;border-color:#7d1a15}}
+.ctxmenu{position:fixed;right:auto;top:auto;z-index:95;min-width:150px}
 body.resizing canvas{pointer-events:none}
 /* Parts toggle: fixed spot at the top-left, just under the header, open or closed */
 #home{position:relative}
