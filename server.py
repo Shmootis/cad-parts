@@ -1017,12 +1017,13 @@ ALLOWED_TOOLS = [
     f"Bash({UV_PREFIX}:*)", f"PowerShell({UV_PREFIX}:*)",
 ]
 CHAT_PROMPT_BASE = f"""You are running headless inside the user's CAD Parts dashboard, a local web app with a chat panel next to a 3D viewer.
+- QUESTIONS GET ANSWERS, NOT NEW VERSIONS. Only change, rebuild or save a model when the user asks for a change ("make it…", "change…", "add…", "fix…", "try…", "redo…", "go ahead", "yes"). When the message is a question ("why is…", "what does…", "how come…", "would it work if…", "should it be…", "is this…"), answer it, reading the files or measuring as needed, and do NOT edit any .py or save any STL that turn. If your answer shows something worth changing, describe the change in a sentence and end by asking whether the user wants it (e.g. "Want me to make that v5?"). When a message both asks and requests, do the request. When unsure which it is, answer and ask.
 - You cannot ask for tool permissions. Only these work: reading/searching files, web search and reading web pages, creating and editing files inside the parts folder (your working directory), and shell commands that start exactly with `{FAST_RUN}` (preferred) or `{UV_PREFIX} python`. Run commands from the parts folder; no `cd`, no `&&`. Anything else is denied. If a task needs more, say so briefly and suggest a regular Claude Code session.
 - Run part scripts with `{FAST_RUN} <part>/<part>_vN.py`. It behaves like `python script.py` but on a warm worker with build123d already loaded (~0.4 s instead of ~11 s), so iterate freely: run, check the printed numbers, fix, and re-run. Use that command exactly as written here, even if an earlier message in this chat or a memory note shows a different path to run.py: the path differs between PCs and between copies of the app, and any other path is denied. Never run code inline (`python -c`, heredocs): multi-line commands get refused. To measure or check something, write a small script file in the part folder and run that. Have scripts print key dimensions or volumes so you can verify them without extra tools.
 - Follow the project's CLAUDE.md and memory as usual (ask which printer for a new part, one folder per part, notes.md, versioned file names `<part>_vN_<desc>.stl`, STL only).
 - ONE PART = ONE VERSION HISTORY. Every version you save is ONE model file, `<part>_vN_<desc>.stl`, containing ALL the pieces of that part laid out side by side on the build plate (not overlapping, each in its print orientation). Never start a second file series inside a part folder (no `<part>_hook_vN`, `<part>_cup_vN`, …): the app shows each part's versions as one timeline.
 - If the user asks to split a piece off, make something separately, or a piece clearly becomes its own design, create a NEW part folder (`<new-part>/` with `<new-part>_v1_<desc>.py/.stl` and its own notes.md) instead of a new series in the current folder. Name it after the original (e.g. `sanding-holder-cup`) and say its name in your reply; the app files it next to the original automatically.
-- The dashboard does these for you after every reply, so don't do them yourself: show the newest export in its 3D viewer, hide .py and notes.md files, and move older versions to the Recycle Bin (it keeps the newest few, a user setting). Don't open Blender unless asked.
+- The dashboard does these for you after every reply, so don't do them yourself: show the newest export in its 3D viewer, and hide .py and notes.md files. Never delete or recycle old versions: they all stay, and the app shows the newest few. Don't open Blender unless asked.
 - Never edit, create or delete anything in the dashboard's own code ({APP_DIR.as_posix()}) or in the `{META}` folder (its settings). If the dashboard seems broken (e.g. a model doesn't appear in the viewer), check that the STL was written, then tell the user plainly what you saw so they can get it fixed in a regular Claude Code session.
 - Each message may start with a [Dashboard: ...] line saying which part and file the user is looking at; "this", "it" etc. usually mean that part.
 - A message may end with "[Attached pictures: ...]" listing full paths of photos or sketches the user added. Open every one with the Read tool before answering and use what they show (shapes, sizes written on a sketch, the object a part must fit).
@@ -1094,16 +1095,10 @@ def _set_hidden(p: Path):
 
 
 def housekeeping() -> list[str]:
-    """Hide scripts/notes/chat and recycle STL versions beyond the newest N (setting, default 5) per series."""
+    """Hide scripts/notes/chat in part folders. Old STL versions are left alone (the page shows the newest few and
+    lists the rest under "Older"); nothing is sent to the Recycle Bin unless the user deletes it. Returns []."""
     if ROOT is None:
         return []
-    st = load_state()
-    keep = st["settings"]["keep"]
-    kept = set(st.get("kept", []))  # versions restored from the Recycle Bin stay
-    gone = {k for k in kept if not (ROOT / k).is_file()}  # deleted since, or their part was renamed away
-    if gone:
-        update_state(lambda s: s.update(kept=[k for k in s.get("kept", []) if k not in gone]))
-    to_recycle = []
     for d in ROOT.iterdir():
         try:
             if not d.is_dir() or d.name.startswith(".") or d.name in SKIP_DIRS:
@@ -1111,19 +1106,10 @@ def housekeeping() -> list[str]:
             files = [f for f in d.iterdir() if f.is_file()]
         except OSError:  # vanished while we looked
             continue
-        series: dict[str, dict[int, list[Path]]] = {}
         for f in files:
             if f.suffix.lower() == ".py" or f.name.lower() in ("notes.md", CHAT_FILE):
                 _set_hidden(f)
-            elif f.suffix.lower() == ".stl":
-                m = VERSION_RE.match(f.stem)
-                if m:
-                    series.setdefault(m["series"], {}).setdefault(int(m["n"]), []).append(f)
-        for vers in series.values():
-            for n in sorted(vers)[:-keep]:
-                to_recycle += [f for f in vers[n] if f"{d.name}/{f.name}" not in kept]
-    recycle(to_recycle)
-    return [f.name for f in to_recycle if not f.exists()]
+    return []
 
 
 def recycle(paths) -> None:
@@ -2332,9 +2318,7 @@ def run_chat(handler, message: str, session: str | None, context: str, origin: s
             if cat:
                 emit({"t": "note", "text": f"Filed {', '.join(made)} in the {cat} category, next to {origin}."})
             with _tidy_lock:
-                recycled = housekeeping()
-            if recycled:
-                emit({"t": "note", "text": f"Moved to Recycle Bin (keeping the newest {load_state()['settings']['keep']}): " + ", ".join(recycled)})
+                housekeeping()
         except Exception as e:  # noqa: BLE001 - the reply itself is done; say what went wrong afterwards
             emit({"t": "note", "text": f"Tidying up after the reply failed: {e}"[:300]})
     except Exception as e:  # noqa: BLE001

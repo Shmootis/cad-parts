@@ -427,28 +427,32 @@ function renderDetail() {
   }
   const f = allFiles(p).find(x => x.file === selFile);
   renderOpenButtons(f);
-  if (renderDetail.part !== p.name) showAllVers = false; // each part opens showing just its last 5
-  // two lines: the pieces this part is made of (only when there's more than one), then the last 5 versions of the
-  // piece you're looking at, oldest on the left, newest on the right. Clicking a piece shows its newest version.
+  // two lines: the pieces this part is made of (only when there's more than one), then the newest few versions of the
+  // piece you're looking at (Settings → Versions Shown), oldest on the left, newest on the right, and an "Older" menu
+  // with the rest. Clicking a piece shows its newest version.
   const chip = x => `<span class="vitem"><button class="vchip ${x.file === selFile ? 'cur' : ''}" data-f="${esc(x.file)}" title="${esc(x.file)} · ${ago(x.mtime)}">${esc(fileLabel(x))}</button><button class="vdel" data-f="${esc(x.file)}" title="Delete This Version">×</button></span>`;
   const newestOf = s => s.files[s.files.length - 1];
   const pieces = [...p.series].sort((a, b) => (b.name === p.name) - (a.name === p.name) || newestOf(b).mtime - newestOf(a).mtime);
   const curPiece = pieces.find(s => s.files.some(x => x.file === selFile)) || pieces[0];
+  const older = curPiece ? curPiece.files.slice(0, -shownVers()).filter(x => x.file !== selFile) : [];
   $('versions').innerHTML = pieces.length ? `<div class="vpanel"><div class="vhead">Versions</div>`
     + (pieces.length > 1 ? `<div class="vpieces">${pieces.map(s => `<button class="vpiece ${s === curPiece ? 'cur' : ''}" data-f="${esc(newestOf(s).file)}">${esc(seriesLabel(p, s.name))}</button>`).join('')}</div>` : '')
     + `<div class="vlast">${(() => { const all = curPiece.files, viewing = all.find(x => x.file === selFile);
-      const last = all.slice(-5); // the one you're viewing always shows, even if it's older than the last 5
-      return (showAllVers ? all : viewing && !last.includes(viewing) ? [viewing, ...last] : last).map(chip).join(''); })()}`
-    + (curPiece.files.length > 5 ? `<button type="button" id="vAll" class="vhistbtn">${showAllVers ? 'Show Less' : `Show All (${curPiece.files.length})`}</button>` : '')
+      const last = all.slice(-shownVers()); // the one you're viewing always shows, even if it's older
+      return (viewing && !last.includes(viewing) ? [viewing, ...last] : last).map(chip).join(''); })()}`
+    + (older.length ? `<span class="vdd"><button type="button" id="vOlder" class="vhistbtn" aria-haspopup="menu">Older (${older.length}) <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button>`
+      + `<div id="vMenu" class="menu vmenu" role="menu" hidden>${[...older].reverse().map(x => `<button type="button" data-f="${esc(x.file)}" title="${esc(x.file)}" class="${x.file === selFile ? 'cur' : ''}"><span>${esc(fileLabel(x))}</span><small>${ago(x.mtime)}</small></button>`).join('')}</div></span>` : '')
     + `</div></div>` : '';
   $('versions').querySelectorAll('.vpiece').forEach(bn => bn.onclick = () => select(p.name, bn.dataset.f));
-  if ($('vAll')) $('vAll').onclick = () => { showAllVers = !showAllVers; renderDetail(); };
+  if ($('vOlder')) $('vOlder').onclick = e => { e.stopPropagation(); $('vMenu').hidden = !$('vMenu').hidden; $('vOlder').classList.toggle('on', !$('vMenu').hidden); };
+  $('versions').querySelectorAll('#vMenu button').forEach(bn => bn.onclick = () => select(p.name, bn.dataset.f));
   $('versions').querySelectorAll('.vchip').forEach(bn => bn.onclick = () => select(p.name, bn.dataset.f));
   $('versions').querySelectorAll('.vdel').forEach(bn => bn.onclick = e => { e.stopPropagation(); deleteItem(p.name, bn.dataset.f); });
   renderDetail.part = p.name;
 }
 
-let showAllVers = false;
+const shownVers = () => Math.max(1, +settings.keep || 5); // Settings → Versions Shown
+document.addEventListener('click', e => { const m = $('vMenu'); if (m && !m.hidden && !e.target.closest('.vdd')) { m.hidden = true; $('vOlder').classList.remove('on'); } });
 
 // Delete a whole part (folder) or one version's model file. Always to the Recycle Bin, so it can be restored.
 // The page removes it at once; the server moves it to the Recycle Bin in the background (and the
