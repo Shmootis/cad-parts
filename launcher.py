@@ -337,7 +337,7 @@ def main():
 
     api = Api()
     win = webview.create_window(TITLE, html=LOADING, width=g["width"], height=g["height"], **pos,
-                                min_size=(1000, 650), maximized=g["maximized"], background_color="#121211",
+                                min_size=(800, 450), maximized=g["maximized"], background_color="#121211",
                                 js_api=api, text_select=True)  # the page's CSS says what can be selected
     api._win = win
 
