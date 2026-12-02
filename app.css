@@ -337,6 +337,19 @@ kbd{font:11.5px/1 "Segoe UI",system-ui,sans-serif;background:var(--surface-2);bo
 .askbox h3{margin:0;font-size:17px;font-weight:650}
 .askbox p{margin:0;color:var(--muted);font-size:13px}
 .askbox .srow{justify-content:center;margin-top:10px}
+.psbox{width:min(460px,100%);max-height:92vh;overflow:auto;gap:12px;text-align:left}
+.psbox .srow{justify-content:flex-end}
+.psbox .field{display:flex;flex-direction:column;gap:6px}
+.psbox .field>span{font-size:12px;color:var(--muted)}
+.psbox textarea{background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:inherit;resize:vertical;outline:none}
+.pssum{font-size:12.5px!important;line-height:1.45;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+.pssec{display:flex;flex-direction:column;gap:10px}
+.seg{display:flex;flex-wrap:wrap;gap:6px}
+.seg label{display:flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:999px;padding:5px 11px;font-size:13px;cursor:pointer}
+.seg input{margin:0;accent-color:var(--accent)}
+.seg label:has(input:checked){border-color:var(--accent);background:rgba(90,140,255,.12)}
+.pschk{display:flex;gap:8px;align-items:flex-start;font-size:13px;color:var(--muted)}
+.pschk input{margin-top:2px;accent-color:var(--accent)}
 button.dangerbtn{background:#c93c3c;border-color:#c93c3c;color:#fff}
 button.dangerbtn:hover{background:#d94b4b;border-color:#d94b4b}
 /* Versions: an always-open panel under the viewer */
@@ -394,7 +407,7 @@ button.dangerbtn:hover{background:#d94b4b;border-color:#d94b4b}
 .menu button[data-a=fav] .mic{color:#f0c94a}
 .menu button[data-a=cat] .mic{color:#b493e8}
 .menu button[data-a=dup] .mic{color:#5fc4c0}
-.menu button[data-a=supports] .mic{color:#e2a45c}
+.menu button[data-a=psetup] .mic{color:#e2a45c}
 .dtitle{display:flex;align-items:center;gap:6px;min-width:0;flex:0 1 auto}
 /* the title row stays one line: a long name is shortened with "…" instead of pushing buttons down */
 #dhead{flex-wrap:nowrap}

@@ -593,6 +593,7 @@ $('pmenu').onclick = e => {
   if (b.dataset.cat !== undefined) { setCategory(sel, b.dataset.cat); $('pmenu').hidden = true; return; }
   $('pmenu').hidden = true;
   if (b.dataset.a === 'dup') duplicatePart();
+  if (b.dataset.a === 'psetup') planSupports(true);
   else if (b.dataset.a === 'delete' && sel && sel !== NEW) deleteItem(sel);
 };
 // The colour a part's model is shown in (viewer and picture only: the files have no colour). '' = the default grey.
@@ -604,14 +605,67 @@ const COLORS = [['', 'Default'], ['#f2f2ee', 'White'], ['#8a8d91', 'Grey'], ['#2
 const supportsPending = new Map(); // chat key -> {part, file} waiting for its plan
 const openSupports = (name, file) => post(`/api/open?app=bambu&path=${encodeURIComponent(name + '/' + file)}&supports=1`)
   .then(r => toast(r.ok ? 'Opening in Bambu Studio, ready to slice' : 'Bambu Studio: ' + (r.error || 'failed')));
-function planSupports() {
+function planSupports(force) {
+  $('pmenu').hidden = true;
   const p = sel && sel !== NEW && part(sel), f = p && allFiles(p).find(x => x.file === selFile);
   if (!f || f.ext !== '.stl') { toast('Pick an STL version first'); return; }
-  if (f.supports) { openSupports(p.name, f.file); return; }
+  if (f.supports && force !== true) { openSupports(p.name, f.file); return; }
   if (busy.has(chatKey(sel))) { toast('Claude is still working on this part'); return; }
-  supportsPending.set(chatKey(sel), { part: p.name, file: f.file });
-  editChat.send(`Make ${f.file} print-ready.`);
-  renderOpenButtons(f);
+  printSetup(p.name, f);
+}
+// Print Setup: the questions that decide the print (filament, interface layers and their filament, what it's for,
+// plate), asked up front in one small form instead of in the chat. Answers are kept per part and filled in next time.
+const shortFil = n => n.replace(/ @BBL X2D 0\.4 nozzle$/, '');
+async function printSetup(name, f) {
+  const box = $('psetup'), rel = name + '/' + f.file;
+  $('psErr').textContent = ''; $('psSum').textContent = 'Looking at the part…'; $('psSup').hidden = false;
+  box.hidden = false;
+  const r = await (await fetch('/api/printsetup?path=' + encodeURIComponent(rel))).json().catch(() => ({ ok: false }));
+  if (box.hidden) return; // cancelled while loading
+  if (!r.ok) { $('psSum').textContent = r.error || "Couldn't read the part"; return; }
+  const sv = r.saved || {}, opts = (list, pick, first) => (first || '') + list.map(n => `<option value="${esc(n)}"${n === pick ? ' selected' : ''}>${esc(shortFil(n))}</option>`).join('');
+  $('psFil').innerHTML = opts(r.filaments, sv.filament, `<option value=""${sv.filament ? '' : ' selected'} disabled>Choose…</option>`);
+  $('psIfFil').innerHTML = opts(r.filaments, sv.interface_filament, '<option value="">Same as the part</option>');
+  $('psPlate').innerHTML = opts(r.plates, sv.plate || r.plates[0]);
+  document.querySelectorAll('[name=psIf]').forEach(i => { i.checked = i.value === (sv.interface || 'yes'); });
+  document.querySelectorAll('[name=psUse]').forEach(i => { i.checked = i.value === (sv.purpose || ''); });
+  $('psAll').checked = sv.whole_support === 'yes';
+  $('psWhere').value = sv.where || 'aux';
+  $('psNote').value = sv.note || '';
+  const s = r.summary;
+  if (!s) $('psSum').textContent = 'Couldn\'t analyze the part (' + (r.error || 'unknown error') + '). Claude will still look at it.';
+  else {
+    const bits = [`${s.size.join(' × ')} mm`];
+    bits.push(s.spots ? `${s.spots} overhang area${s.spots > 1 ? 's' : ''} that may need support (largest ${s.largest} mm²${s.on_part ? `, ${s.on_part} would stand on the part` : ''})` : 'no overhangs that need support');
+    if (s.bridge_max >= 10) bits.push(`bridges up to ${s.bridge_max} mm`);
+    if (s.curved) bits.push(`${s.curved} curved roof${s.curved > 1 ? 's' : ''} (sideways holes)`);
+    if (s.tall) bits.push(`tall on a small base (${s.height} mm on ~${s.base} mm), likely needs a brim`);
+    $('psSum').textContent = bits.join(' · ');
+    $('psSup').hidden = !s.spots;
+  }
+  const ifOn = () => { const on = document.querySelector('[name=psIf]:checked')?.value === 'yes'; $('psIfFil').disabled = !on; $('psAll').disabled = !on || !$('psIfFil').value; $('psWhereF').hidden = !on || !$('psIfFil').value; };
+  document.querySelectorAll('[name=psIf]').forEach(i => { i.onchange = ifOn; }); $('psIfFil').onchange = ifOn; ifOn();
+  setTimeout(() => (sv.filament ? $('psGo') : $('psFil')).focus(), 0);
+  $('psCancel').onclick = () => { box.hidden = true; };
+  box.onclick = e => { if (e.target === box) box.hidden = true; };
+  $('psForm').onsubmit = async e => {
+    e.preventDefault();
+    const a = { filament: $('psFil').value, interface: document.querySelector('[name=psIf]:checked')?.value || 'yes',
+      interface_filament: $('psIfFil').value, where: $('psWhere').value, whole_support: $('psAll').checked && $('psIfFil').value ? 'yes' : 'no',
+      purpose: document.querySelector('[name=psUse]:checked')?.value || '', plate: $('psPlate').value, note: $('psNote').value.trim() };
+    if (!a.filament) { $('psErr').textContent = 'Pick the filament'; $('psFil').focus(); return; }
+    if (busy.has(chatKey(name))) { $('psErr').textContent = 'Claude is still working on this part'; return; }
+    postJSON('/api/printsetup?path=' + encodeURIComponent(rel), a);
+    box.hidden = true;
+    const sup = $('psSup').hidden ? 'no overhangs need support (skip supports unless you find a reason)'
+      : a.interface === 'no' ? 'supports without interface layers'
+      : `supports with interface layers in ${a.interface_filament ? a.interface_filament + (a.where === 'aux' ? ' (loaded on the auxiliary nozzle spool)' : ' (loaded in the AMS)') + (a.whole_support === 'yes' ? ' (the whole support in it)' : ' (contact layers only; the rest of the support in the part filament)') : 'the part filament'}`;
+    const lines = [`part filament: ${a.filament}`, sup, `purpose: ${a.purpose || 'your call'}`, `plate: ${a.plate}`];
+    if (a.note) lines.push(`also: ${a.note}`);
+    supportsPending.set(chatKey(name), { part: name, file: f.file });
+    editChat.send(`Make ${f.file} print-ready.\n[Print setup: ${lines.join('; ')}]`);
+    renderOpenButtons(f);
+  };
 }
 async function supportsTurnEnded(k) { // a chat turn finished: open the project if one was waiting for it
   const w = supportsPending.get(k); if (!w) return;

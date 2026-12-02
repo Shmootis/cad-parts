@@ -266,6 +266,10 @@ def project_settings(printer: str, process: str, filaments: list[str], settings:
         cols = [(_profile("filament", f).get("default_filament_colour") or [""])[0] or c
                 for f, c in zip(filaments, ["#00AE42", "#FFFFFF", "#F2754E", "#2850E0"])]
         out["filament_colour"] = cols
+        # purge table: one nf x nf block per nozzle, nothing on the diagonal (the command line leaves a 4-filament table)
+        n_ext = len(out["extruder_type"]) if isinstance(out.get("extruder_type"), list) else 1
+        if "flush_volumes_matrix" not in settings:
+            out["flush_volumes_matrix"] = ["0" if i == j else "280" for _ in range(n_ext) for i in range(nf) for j in range(nf)]
         for k in ("filament_map", "filament_map_2", "filament_nozzle_map", "filament_volume_map", "default_filament_colour"):
             if isinstance(out.get(k), list) and len(out[k]) == 1:
                 out[k] = out[k] * nf if k != "default_filament_colour" else [""] * nf
@@ -373,6 +377,28 @@ def bambu_resave(path: Path, need_paint: bool = True) -> str:
 def cmd_analyze(args: list[str]) -> None:
     if not args:
         raise SystemExit(__doc__)
+    if "--json" in args:  # for the app: the report plus a short summary, as one JSON line
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            a = _report(args)
+        rs = [r for r in a["regions"] if r["area"] >= 5]
+        flat = [r for r in rs if r["slope_min"] < 3]
+        width = lambda r: min(r["x"][1] - r["x"][0], r["y"][1] - r["y"][0])
+        base = max(a["bed_area"], 1e-6) ** 0.5
+        print(json.dumps({"text": buf.getvalue(), "summary": {
+            "size": a["size"], "spots": len(rs), "area": round(sum(r["area"] for r in rs)),
+            "largest": round(max((r["area"] for r in rs), default=0)),
+            "on_part": sum(1 for r in rs if r["lands_on_model"] > 0.5),
+            "bridge_max": round(max((width(r) for r in flat), default=0), 1),
+            "curved": sum(1 for r in rs if r["slope_avg"] - r["slope_min"] > 6 and r["z"][1] - r["z"][0] > 1),
+            "tall": a["size"][2] / base > 3, "height": a["size"][2], "base": round(base, 1)}}))
+        return
+    _report(args)
+
+
+def _report(args: list[str]) -> dict:
     angle = float(args[args.index("--angle") + 1]) if "--angle" in args else 45.0
     a = analyse(Path(args[0]), angle)
     rs = a["regions"]
@@ -400,6 +426,7 @@ def cmd_analyze(args: list[str]) -> None:
           "want thick_bridges, slower bridge_speed / filament_bridge_speed, bridge_flow ~0.9 and full overhang fan. "
           "A CURVED roof (sideways hole) droops at its top: slower overhang speeds and more fan help. Tiny regions "
           "(< ~5 mm2) are often fine too. Support standing on the part leaves scars there.")
+    return a
 
 
 def cmd_build(args: list[str]) -> None:
