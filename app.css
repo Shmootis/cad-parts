@@ -393,6 +393,7 @@ button.dangerbtn:hover{background:#d94b4b;border-color:#d94b4b}
 .menu button[data-a=fav] .mic{color:#f0c94a}
 .menu button[data-a=cat] .mic{color:#b493e8}
 .menu button[data-a=dup] .mic{color:#5fc4c0}
+.menu button[data-a=supports] .mic{color:#e2a45c}
 .dtitle{display:flex;align-items:center;gap:6px;min-width:0;flex:0 1 auto}
 /* the title row stays one line: a long name is shortened with "…" instead of pushing buttons down */
 #dhead{flex-wrap:nowrap}
