@@ -2316,8 +2316,18 @@ def print_setup(rel: str) -> dict:
         saved = json.loads((p.parent / SUPPORT_DIR / "setup.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         saved = {}
+    counts: dict = {}
+    for sf in ROOT.glob(f"*/{SUPPORT_DIR}/setup.json"):  # every part's answers: what you actually print with
+        try:
+            s = json.loads(sf.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for k in ("filament", "interface_filament"):
+            if s.get(k):
+                counts[s[k]] = counts.get(s[k], 0) + 1
+    frequent = sorted(counts, key=lambda n: -counts[n])[:6]
     a = part_analysis(rel)
-    return {"ok": True, "filaments": fils, "plates": BED_TYPES, "saved": saved,
+    return {"ok": True, "filaments": fils, "frequent": frequent, "plates": BED_TYPES, "saved": saved,
             "summary": a.get("summary"), "error": a.get("error")}
 
 

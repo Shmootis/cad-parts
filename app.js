@@ -616,44 +616,68 @@ function planSupports(force) {
 // Print Setup: the questions that decide the print (filament, interface layers and their filament, what it's for,
 // plate), asked up front in one small form instead of in the chat. Answers are kept per part and filled in next time.
 const shortFil = n => n.replace(/ @BBL X2D 0\.4 nozzle$/, '');
+// Filament picker: type to search; filaments used before (in any part's Print Setup) come first.
+function filPicker(id, list, freq, value, same) {
+  const w = $(id), inp = w.querySelector('input'), box = w.querySelector('.fplist');
+  const label = v => (v === '' ? (same ? 'Same as the part' : '') : shortFil(v));
+  w.dataset.value = value || '';
+  inp.value = label(w.dataset.value);
+  const render = () => {
+    const q = inp.value.trim().toLowerCase(), all = !q || q === label(w.dataset.value).toLowerCase();
+    const hit = n => all || label(n).toLowerCase().includes(q);
+    const fr = freq.filter(n => list.includes(n) && hit(n)), rest = list.filter(n => !fr.includes(n) && hit(n));
+    const item = n => `<button type="button" data-v="${esc(n)}"${n === w.dataset.value ? ' class="on"' : ''}>${esc(label(n))}</button>`;
+    box.innerHTML = ((same && hit('') ? item('') : '')
+      + (fr.length ? '<div class="fph">Frequently used</div>' + fr.map(item).join('') : '')
+      + (rest.length ? `<div class="fph">${fr.length ? 'All filaments' : 'Filaments'}</div>` + rest.map(item).join('') : ''))
+      || '<div class="fph">No match</div>';
+    box.querySelector('button')?.classList.add('hi');
+  };
+  const pick = v => { w.dataset.value = v; inp.value = label(v); box.hidden = true; w.dispatchEvent(new Event('change')); };
+  inp.onfocus = () => { inp.select(); render(); box.hidden = false; };
+  inp.oninput = () => { render(); box.hidden = false; };
+  inp.onkeydown = e => {
+    const bs = [...box.querySelectorAll('button')], k = bs.findIndex(b => b.classList.contains('hi'));
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault(); if (box.hidden) { render(); box.hidden = false; return; }
+      const n = Math.max(0, Math.min(bs.length - 1, k + (e.key === 'ArrowDown' ? 1 : -1)));
+      bs.forEach((b, x) => b.classList.toggle('hi', x === n)); bs[n]?.scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'Enter' && !box.hidden) { e.preventDefault(); if (bs[k]) pick(bs[k].dataset.v); }
+    else if (e.key === 'Escape' && !box.hidden) { e.preventDefault(); e.stopPropagation(); inp.value = label(w.dataset.value); box.hidden = true; }
+  };
+  inp.onblur = () => setTimeout(() => { box.hidden = true; inp.value = label(w.dataset.value); }, 120);
+  box.onmousedown = e => e.preventDefault(); // keep the focus in the search box while clicking a filament
+  box.onclick = e => { const b = e.target.closest('button'); if (b) pick(b.dataset.v); };
+}
+const radio = (name, v) => document.querySelectorAll(`[name=${name}]`).forEach(i => { i.checked = i.value === v; });
+const radioVal = name => document.querySelector(`[name=${name}]:checked`)?.value;
 async function printSetup(name, f) {
   const box = $('psetup'), rel = name + '/' + f.file;
-  $('psErr').textContent = ''; $('psSum').textContent = 'Looking at the part…'; $('psSup').hidden = false;
+  $('psErr').textContent = ''; $('psSup').hidden = false;
   box.hidden = false;
   const r = await (await fetch('/api/printsetup?path=' + encodeURIComponent(rel))).json().catch(() => ({ ok: false }));
   if (box.hidden) return; // cancelled while loading
-  if (!r.ok) { $('psSum').textContent = r.error || "Couldn't read the part"; return; }
-  const sv = r.saved || {}, opts = (list, pick, first) => (first || '') + list.map(n => `<option value="${esc(n)}"${n === pick ? ' selected' : ''}>${esc(shortFil(n))}</option>`).join('');
-  $('psFil').innerHTML = opts(r.filaments, sv.filament, `<option value=""${sv.filament ? '' : ' selected'} disabled>Choose…</option>`);
-  $('psIfFil').innerHTML = opts(r.filaments, sv.interface_filament, '<option value="">Same as the part</option>');
-  $('psPlate').innerHTML = opts(r.plates, sv.plate || r.plates[0]);
-  document.querySelectorAll('[name=psIf]').forEach(i => { i.checked = i.value === (sv.interface || 'yes'); });
-  document.querySelectorAll('[name=psUse]').forEach(i => { i.checked = i.value === (sv.purpose || ''); });
-  $('psAll').checked = sv.whole_support === 'yes';
-  $('psWhere').value = sv.where || 'aux';
+  if (!r.ok) { $('psErr').textContent = r.error || "Couldn't read the part"; return; }
+  const sv = r.saved || {}, freq = r.frequent || [];
+  filPicker('psFil', r.filaments, freq, sv.filament, false);
+  filPicker('psIfFil', r.filaments, freq, sv.interface_filament || '', true);
+  $('psPlate').innerHTML = r.plates.map(n => `<option${n === (sv.plate || r.plates[0]) ? ' selected' : ''}>${esc(n)}</option>`).join('');
+  radio('psIf', sv.interface || 'yes'); radio('psAll', sv.whole_support === 'yes' ? 'yes' : 'no');
+  radio('psWhere', sv.where || 'aux'); radio('psUse', sv.purpose || '');
   $('psNote').value = sv.note || '';
-  const s = r.summary;
-  if (!s) $('psSum').textContent = 'Couldn\'t analyze the part (' + (r.error || 'unknown error') + '). Claude will still look at it.';
-  else {
-    const bits = [`${s.size.join(' × ')} mm`];
-    bits.push(s.spots ? `${s.spots} overhang area${s.spots > 1 ? 's' : ''} that may need support (largest ${s.largest} mm²${s.on_part ? `, ${s.on_part} would stand on the part` : ''})` : 'no overhangs that need support');
-    if (s.bridge_max >= 10) bits.push(`bridges up to ${s.bridge_max} mm`);
-    if (s.curved) bits.push(`${s.curved} curved roof${s.curved > 1 ? 's' : ''} (sideways holes)`);
-    if (s.tall) bits.push(`tall on a small base (${s.height} mm on ~${s.base} mm), likely needs a brim`);
-    $('psSum').textContent = bits.join(' · ');
-    $('psSup').hidden = !s.spots;
-  }
-  const ifOn = () => { const on = document.querySelector('[name=psIf]:checked')?.value === 'yes'; $('psIfFil').disabled = !on; $('psAll').disabled = !on || !$('psIfFil').value; $('psWhereF').hidden = !on || !$('psIfFil').value; };
-  document.querySelectorAll('[name=psIf]').forEach(i => { i.onchange = ifOn; }); $('psIfFil').onchange = ifOn; ifOn();
-  setTimeout(() => (sv.filament ? $('psGo') : $('psFil')).focus(), 0);
+  $('psSup').hidden = !!(r.summary && !r.summary.spots); // nothing overhangs: no support questions
+  const show = () => { const on = radioVal('psIf') === 'yes'; $('psIfBox').hidden = !on; $('psIfMore').hidden = !on || !$('psIfFil').dataset.value; };
+  document.querySelectorAll('[name=psIf]').forEach(i => { i.onchange = show; }); $('psIfFil').onchange = show; show();
+  setTimeout(() => (sv.filament ? $('psGo') : $('psFil').querySelector('input')).focus(), 0);
   $('psCancel').onclick = () => { box.hidden = true; };
   box.onclick = e => { if (e.target === box) box.hidden = true; };
   $('psForm').onsubmit = async e => {
     e.preventDefault();
-    const a = { filament: $('psFil').value, interface: document.querySelector('[name=psIf]:checked')?.value || 'yes',
-      interface_filament: $('psIfFil').value, where: $('psWhere').value, whole_support: $('psAll').checked && $('psIfFil').value ? 'yes' : 'no',
-      purpose: document.querySelector('[name=psUse]:checked')?.value || '', plate: $('psPlate').value, note: $('psNote').value.trim() };
-    if (!a.filament) { $('psErr').textContent = 'Pick the filament'; $('psFil').focus(); return; }
+    const ifFil = $('psIfFil').dataset.value;
+    const a = { filament: $('psFil').dataset.value, interface: radioVal('psIf') || 'yes', interface_filament: ifFil,
+      where: radioVal('psWhere') || 'aux', whole_support: ifFil && radioVal('psAll') === 'yes' ? 'yes' : 'no',
+      purpose: radioVal('psUse') || '', plate: $('psPlate').value, note: $('psNote').value.trim() };
+    if (!a.filament) { $('psErr').textContent = 'Pick the filament'; $('psFil').querySelector('input').focus(); return; }
     if (busy.has(chatKey(name))) { $('psErr').textContent = 'Claude is still working on this part'; return; }
     postJSON('/api/printsetup?path=' + encodeURIComponent(rel), a);
     box.hidden = true;

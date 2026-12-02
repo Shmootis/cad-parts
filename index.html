@@ -188,16 +188,23 @@
 <div id="psetup" class="askwrap" hidden>
   <form id="psForm" class="askbox psbox" autocomplete="off">
     <h3>Print Setup</h3>
-    <p id="psSum" class="pssum">Looking at the part…</p>
-    <label class="field"><span>Filament for the part</span><select id="psFil" required></select></label>
+    <div class="field"><span>Filament for the part</span>
+      <div class="fpick" id="psFil"><input placeholder="Search filaments…" spellcheck="false"><div class="fplist" hidden></div></div></div>
     <div id="psSup" class="pssec">
       <div class="field"><span>Support interface layers</span><div class="seg">
         <label><input type="radio" name="psIf" value="yes">Yes</label><label><input type="radio" name="psIf" value="no">No</label></div></div>
-      <label class="field"><span>Interface filament</span><select id="psIfFil"></select></label>
-      <label class="field" id="psWhereF"><span>It's loaded on</span><select id="psWhere"><option value="aux">Auxiliary nozzle (its own spool)</option><option value="ams">AMS (main nozzle)</option></select></label>
-      <label class="pschk"><input type="checkbox" id="psAll">Print the whole support in that filament, not just the contact layers</label>
+      <div id="psIfBox" class="pssub">
+        <div class="field"><span>Interface filament</span>
+          <div class="fpick" id="psIfFil"><input placeholder="Search filaments…" spellcheck="false"><div class="fplist" hidden></div></div></div>
+        <div id="psIfMore" class="pssub">
+          <div class="field"><span>Use it for</span><div class="seg">
+            <label><input type="radio" name="psAll" value="no">Contact layers only</label><label><input type="radio" name="psAll" value="yes">The whole support</label></div></div>
+          <div class="field"><span>Loaded on</span><div class="seg">
+            <label><input type="radio" name="psWhere" value="aux">Auxiliary nozzle</label><label><input type="radio" name="psWhere" value="ams">AMS</label></div></div>
+        </div>
+      </div>
     </div>
-    <div class="field"><span>What's it for?</span><div class="seg" id="psPurpose">
+    <div class="field"><span>What's it for?</span><div class="seg">
       <label><input type="radio" name="psUse" value="strength">Strength</label><label><input type="radio" name="psUse" value="looks">Looks</label>
       <label><input type="radio" name="psUse" value="fit">Accurate Fit</label><label><input type="radio" name="psUse" value="speed">Fast</label>
       <label><input type="radio" name="psUse" value="">Claude Decides</label></div></div>
