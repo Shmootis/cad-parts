@@ -176,7 +176,10 @@ def project_settings(printer: str, process: str, filament: str, settings: dict) 
         out.pop(k, None)
     out.update({k: (str(v) if not isinstance(v, list) else v) for k, v in settings.items()})
     out.update({"printer_settings_id": printer, "print_settings_id": process, "filament_settings_id": [filament],
-                "from": "project", "version": "02.09.00.83"})
+                "from": "project", "version": "02.09.00.83",
+                # which process settings differ from the stock preset: without this list Bambu Studio puts the stock
+                # values back when it opens the project (support showed as off; only the per-object copy stayed)
+                "different_settings_to_system": [";".join(sorted(k for k, v in settings.items() if str(pr.get(k)) != str(v))), "", ""]})
     return out, m
 
 

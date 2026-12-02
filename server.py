@@ -334,7 +334,7 @@ def _dict_stop_worker() -> None:
 
 def dictate(cmd: str) -> dict:
     """start / poll / stop / cancel a recording. 'poll' answers the text so far, 'stop' the final text."""
-    if cmd not in ("start", "poll", "stop", "cancel"):
+    if cmd not in ("start", "poll", "stop", "send", "cancel"):
         return {"ok": False, "error": "unknown command"}
     with _dict_lock:
         p = _dict["proc"]

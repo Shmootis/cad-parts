@@ -4,7 +4,7 @@ Started by the dashboard server the first time the mic button is used:
 
     uv run --python 3.12 --with faster-whisper==… --with sounddevice==… python dictworker.py <model folder>
 
-Protocol: one JSON line per request on stdin -> {"cmd": "start" | "poll" | "stop" | "cancel"}; one JSON line back
+Protocol: one JSON line per request on stdin -> {"cmd": "start" | "poll" | "stop" | "send" | "cancel"}; one JSON line back
 on stdout: {"ok": true} for start/cancel, {"ok": true, "text": "..."} for poll (the text so far) and stop (the
 final text), or {"ok": false, "error": "..."}.
 While recording, a background loop keeps turning the newest audio into text, so the page can show the words
@@ -50,6 +50,7 @@ live_thread = None
 final_text = ""     # sentences that won't change any more
 tail_text = ""      # the newest words: may still change as more is said
 committed = 0       # samples already turned into final_text
+heard = 0           # samples the live loop has listened to (final_text + tail_text cover the audio up to here)
 last_used = time.time()
 
 
@@ -105,7 +106,8 @@ def live_loop(my_id: int) -> None:
     global final_text, tail_text, committed
     model_ready.wait()
     while rec_id == my_id and model is not None:
-        tail = audio_so_far()[committed:]
+        base = committed
+        tail = audio_so_far()[base:]
         seconds = len(tail) / RATE
         if seconds < 0.6:
             time.sleep(0.2)
@@ -117,6 +119,8 @@ def live_loop(my_id: int) -> None:
             continue
         if rec_id != my_id:
             return
+        global heard
+        heard = base + len(tail)
         # Keep ("commit") everything up to the last real pause and never listen to it again. Only at a pause:
         # cutting the audio in the middle of a sentence makes the model mishear the rest.
         n, cut = 0, 0.0  # how many stretches to keep, and where the kept audio ends (seconds into the tail)
@@ -147,6 +151,8 @@ def start() -> dict:
     end_recording()
     chunks.clear()
     samples, final_text, tail_text, committed = 0, "", "", 0
+    global heard
+    heard = 0
     try:
         stream = sd.InputStream(samplerate=RATE, channels=1, dtype="float32", callback=on_audio)
         stream.start()
@@ -184,6 +190,39 @@ def stop() -> dict:
     return {"ok": True, "text": final_text}
 
 
+def has_speech(audio) -> bool:
+    try:
+        from faster_whisper.vad import VadOptions, get_speech_timestamps
+        return bool(get_speech_timestamps(audio, VadOptions()))
+    except Exception:  # noqa: BLE001 - can't tell: listen to it properly
+        return True
+
+
+def send() -> dict:
+    """Send was pressed while recording: answer at once with what was already heard if nothing was said since the
+    live loop's last pass (the usual case: you stop talking, then click Send). Otherwise a quick final listen."""
+    global rec_id, live_thread, tail_text, final_text
+    if stream is None or model is None or not model_ready.is_set():
+        return stop()
+    rec_id += 1  # the live loop ends at its next check without touching the text; no waiting for it
+    close_stream()
+    live_thread = None
+    rest = audio_so_far()[heard:]
+    text = join(final_text, tail_text)
+    if len(rest) < RATE * 0.3 or not has_speech(rest):
+        chunks.clear()
+        final_text, tail_text = text, ""
+        return {"ok": True, "text": text}
+    tail = audio_so_far()[committed:]
+    chunks.clear()
+    try:
+        final_text = join(final_text, *(t for _, _, t in transcribe(tail, 1)))
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"Couldn't turn that into text. ({str(e)[:160]})"}
+    tail_text = ""
+    return {"ok": True, "text": final_text}
+
+
 def cancel() -> dict:
     end_recording()
     chunks.clear()
@@ -208,7 +247,7 @@ def main() -> None:
             cmd = json.loads(line).get("cmd")
         except ValueError:
             cmd = None
-        reply = start() if cmd == "start" else poll() if cmd == "poll" else stop() if cmd == "stop" \
+        reply = start() if cmd == "start" else poll() if cmd == "poll" else stop() if cmd == "stop" else send() if cmd == "send" \
             else cancel() if cmd == "cancel" else {"ok": False, "error": "unknown command"}
         last_used = time.time()
         OUT.write(json.dumps(reply) + "\n")

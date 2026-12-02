@@ -1791,9 +1791,10 @@ $('eMic').onclick = async () => {
   } else if (mic.state === 'rec') await micFinish();
 };
 async function micFinish(sending) { // stop listening and put the final words in the box (also done by Send)
-  micShow('busy', 'Finishing…');
+  micShow('busy', sending ? 'Sending…' : 'Finishing…');
   mic.timer = setTimeout(() => { $('eMicHint').textContent = 'Still working (the first time downloads the speech model)…'; }, 8000);
-  const r = await post('/api/dictate?what=stop');
+  // Send: use what was already heard unless more was said since (instant); the mic button listens once more, carefully
+  const r = await post('/api/dictate?what=' + (sending ? 'send' : 'stop'));
   micShow('idle');
   if (!r.ok) toast(r.error || 'Dictation failed');
   else { micRender(r.text || ''); if (!r.text && !sending) toast("Didn't catch anything"); }
