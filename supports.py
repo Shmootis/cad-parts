@@ -167,9 +167,8 @@ def _profile(kind: str, name: str) -> dict:
 
 def project_settings(printer: str, process: str, filament: str, settings: dict) -> dict:
     m, pr, f = _profile("machine", printer), _profile("process", process), _profile("filament", filament)
-    unknown = [k for k in settings if k not in pr and k not in m and k not in f]
-    if unknown:
-        raise SystemExit(f"Not Bambu setting names: {', '.join(unknown)} (check spelling against Bambu Studio's process settings)")
+    # Stock profiles only list what differs from Bambu's built-in defaults, so names aren't checked here:
+    # cmd_build checks what Bambu Studio kept after it re-saves the project.
     out = {}
     for d in (m, pr, f):
         out.update(d)
@@ -321,6 +320,12 @@ def cmd_build(args: list[str]) -> None:
     write_3mf(out, stl.stem, a["verts"], a["faces"], paint, {k: str(v) for k, v in settings.items()}, proj, machine,
               plan.get("why", ""))
     note = bambu_resave(out)
+    if not note:  # Bambu re-saved it: every setting it doesn't know or rejects is missing or changed now
+        kept = json.loads(zipfile.ZipFile(out).read("Metadata/project_settings.config"))
+        bad = [f"{k}={v!r} ({'not a Bambu setting' if k not in kept else 'Bambu kept ' + repr(kept[k])})"
+               for k, v in settings.items() if str(kept.get(k)) != str(v)]
+        if bad:
+            raise SystemExit("Bambu Studio didn't accept: " + "; ".join(bad) + ". Fix or drop these and build again.")
     enf = sum(by_id[i]["area"] for i in plan.get("enforce", []))
     blk = sum(by_id[i]["area"] for i in plan.get("block", []))
     print(f"Wrote {out} ({proj['printer_settings_id']}, {proj['print_settings_id']}, {proj['filament_settings_id'][0]}). "
@@ -337,9 +342,15 @@ def cmd_profiles(args: list[str]) -> None:
 
 
 def main() -> None:
-    if len(sys.argv) < 2 or sys.argv[1] not in ("analyze", "build", "profiles"):
-        raise SystemExit(__doc__)
-    {"analyze": cmd_analyze, "build": cmd_build, "profiles": cmd_profiles}[sys.argv[1]](sys.argv[2:])
+    try:
+        if len(sys.argv) < 2 or sys.argv[1] not in ("analyze", "build", "profiles"):
+            raise SystemExit(__doc__)
+        {"analyze": cmd_analyze, "build": cmd_build, "profiles": cmd_profiles}[sys.argv[1]](sys.argv[2:])
+    except SystemExit as e:  # print the reason: the warm worker doesn't pass SystemExit text through
+        if isinstance(e.code, str):
+            print("ERROR: " + e.code, flush=True)
+            raise SystemExit(1)
+        raise
 
 
 if __name__ == "__main__":

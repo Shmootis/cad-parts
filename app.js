@@ -415,7 +415,7 @@ function renderDetail() {
   $('dMenu').hidden = $('owWrap').hidden = !p;
   $('dRename').hidden = !p || !!$('dName').querySelector('input');
   if (!p) { // the new part being described, or no part at all (e.g. the last one was just deleted)
-    $('bSlicer').hidden = true;
+    $('bSlicer').hidden = $('bSupports').hidden = true;
     $('dName').textContent = draft ? 'New Part' : ''; $('dChips').innerHTML = ''; $('versions').innerHTML = '';
     renderDetail.part = draft ? NEW : null; return;
   }
@@ -593,21 +593,33 @@ $('pmenu').onclick = e => {
   if (b.dataset.cat !== undefined) { setCategory(sel, b.dataset.cat); $('pmenu').hidden = true; return; }
   $('pmenu').hidden = true;
   if (b.dataset.a === 'dup') duplicatePart();
-  if (b.dataset.a === 'supports') planSupports();
   else if (b.dataset.a === 'delete' && sel && sel !== NEW) deleteItem(sel);
 };
 // The colour a part's model is shown in (viewer and picture only: the files have no colour). '' = the default grey.
 const COLORS = [['', 'Default'], ['#f2f2ee', 'White'], ['#8a8d91', 'Grey'], ['#2a2a2c', 'Black'], ['#d6362f', 'Red'], ['#f07f1c', 'Orange'],
   ['#f2c531', 'Yellow'], ['#3fa34d', 'Green'], ['#2f6fd6', 'Blue'], ['#7d4fc4', 'Purple']];
-// Plan Supports (part menu): Claude measures the overhangs of the model you're looking at and writes a Bambu Studio
-// project with support settings and painted support regions; Open in Slicer then opens that.
+// Open with Supports: one click. If this version already has a support plan, Bambu Studio opens it straight away.
+// Otherwise Claude plans one in this part's chat (the app measures the overhangs, Claude picks settings and regions,
+// supports.py writes a Bambu project with them painted in) and Bambu Studio opens it as soon as it's built.
+const supportsPending = new Map(); // chat key -> {part, file} waiting for its plan
+const openSupports = (name, file) => post(`/api/open?app=bambu&path=${encodeURIComponent(name + '/' + file)}&supports=1`)
+  .then(r => toast(r.ok ? 'Opening in Bambu Studio with supports' : 'Bambu Studio: ' + (r.error || 'failed')));
 function planSupports() {
-  $('pmenu').hidden = true;
   const p = sel && sel !== NEW && part(sel), f = p && allFiles(p).find(x => x.file === selFile);
   if (!f || f.ext !== '.stl') { toast('Pick an STL version first'); return; }
+  if (f.supports) { openSupports(p.name, f.file); return; }
   if (busy.has(chatKey(sel))) { toast('Claude is still working on this part'); return; }
-  setList(false);
-  editChat.send(`Plan supports for ${f.file}: run the support planner (supports.py analyze), write the plan and run supports.py build, so Open in Slicer opens it with the supports.`);
+  supportsPending.set(chatKey(sel), { part: p.name, file: f.file });
+  editChat.send(`Plan supports for ${f.file}.`);
+  renderOpenButtons(f);
+}
+async function supportsTurnEnded(k) { // a chat turn finished: open its support plan if one was waiting
+  const w = supportsPending.get(k); if (!w) return;
+  supportsPending.delete(k);
+  const p = part(w.part), f = p && allFiles(p).find(x => x.file === w.file);
+  if (f && f.supports) openSupports(w.part, w.file);
+  else toast("Supports weren't planned, see the chat");
+  if (sel === w.part) renderOpenButtons(f);
 }
 async function setColor(name, c) {
   const p = part(name); if (!p) return;
@@ -678,12 +690,20 @@ function renderOpenButtons(f) {
   b.hidden = !a || sel === NEW;
   if (!a) return;
   b.disabled = !f;
-  const sup = supportsFor(f, a); // a support plan for this file: open the Bambu project with the supports in it
-  b.innerHTML = `<img src="/api/appicon?id=${encodeURIComponent(a.id)}" alt="" onerror="this.style.display='none'">` + (sup ? 'Open with Supports' : 'Open in Slicer');
-  b.title = sup ? `Open in ${a.name} with the planned supports (Open With opens the plain model)` : 'Open in ' + a.name;
+  b.innerHTML = `<img src="/api/appicon?id=${encodeURIComponent(a.id)}" alt="" onerror="this.style.display='none'">Open in Slicer`;
+  b.title = 'Open in ' + a.name;
+  // Open with Supports: Bambu Studio only (it reads the painted supports), STL versions only
+  const s = $('bSupports'), bambu = appById('bambu'), planning = supportsPending.has(chatKey(sel));
+  s.hidden = !bambu || sel === NEW || !f || f.ext !== '.stl';
+  if (s.hidden) return;
+  s.disabled = planning;
+  s.innerHTML = planning ? '<i class="sspin"></i>Planning supports…'
+    : `<img src="/api/appicon?id=bambu" alt="" onerror="this.style.display='none'">Open with Supports`;
+  s.title = f.supports ? 'Open in Bambu Studio with the planned supports'
+    : 'Claude plans supports for this version (about a minute), then Bambu Studio opens with them';
 }
-const supportsFor = (f, a) => !!(f && f.supports && a && a.id === 'bambu');
-$('bSlicer').onclick = () => { const a = slicerApp(), p = sel && part(sel), f = p && allFiles(p).find(x => x.file === selFile); if (a) openWith(a.id, supportsFor(f, a)); };
+$('bSlicer').onclick = () => { const a = slicerApp(); if (a) openWith(a.id); };
+$('bSupports').onclick = planSupports;
 // each app with its own icon; your default slicer and 3D app (Settings) come first in their group
 function renderOwMenu() {
   const f = sel && part(sel) && allFiles(part(sel)).find(x => x.file === selFile);
@@ -1541,7 +1561,7 @@ function makeChat({ msgs, form, input, sendBtn, clearBtn, key, context, onSend, 
         }
       } catch { c.msgs.push({ role: 'err', text: "Lost the connection to the CAD Parts server." }); }
       const built = turn.building;
-      busy.delete(turn.k); lastTurnEnd = Date.now(); save(); renderChats(); load();
+      busy.delete(turn.k); lastTurnEnd = Date.now(); save(); renderChats(); load().then(() => supportsTurnEnded(turn.k));
       if (!document.hasFocus() && settings.notify) { // you're in another window: Windows notification
         const last = [...c.msgs].reverse().find(m => m.role === 'claude' || m.role === 'err');
         const who = turn.k === 'new' ? 'new part' : pretty(turn.k.slice(5));
