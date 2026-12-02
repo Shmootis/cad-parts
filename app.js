@@ -613,13 +613,13 @@ function planSupports() {
   editChat.send(`Make ${f.file} print-ready.`);
   renderOpenButtons(f);
 }
-async function supportsTurnEnded(k) { // a chat turn finished: open its support plan if one was waiting
+async function supportsTurnEnded(k) { // a chat turn finished: open the project if one was waiting for it
   const w = supportsPending.get(k); if (!w) return;
-  supportsPending.delete(k);
   const p = part(w.part), f = p && allFiles(p).find(x => x.file === w.file);
-  if (f && f.supports) openSupports(w.part, w.file);
-  else toast("It isn't ready yet, see the chat");
-  if (sel === w.part) renderOpenButtons(f);
+  if (f && f.supports) { supportsPending.delete(k); openSupports(w.part, w.file); }
+  else toast('Claude has a question first: answer it in the chat and Bambu Studio opens when it\'s ready');
+  // (no project yet: Claude asked something; keep waiting, the turn after your answer opens it)
+  if (sel === w.part) renderDetail();
 }
 async function setColor(name, c) {
   const p = part(name); if (!p) return;
@@ -693,12 +693,13 @@ function renderOpenButtons(f) {
   b.innerHTML = `<img src="/api/appicon?id=${encodeURIComponent(a.id)}" alt="" onerror="this.style.display='none'">Open in Slicer`;
   b.title = 'Open in ' + a.name;
   // Open Print-Ready: Bambu Studio only (it reads the painted supports), STL versions only
-  const s = $('bSupports'), bambu = appById('bambu'), planning = supportsPending.has(chatKey(sel));
+  const s = $('bSupports'), bambu = appById('bambu'), w = supportsPending.get(chatKey(sel));
   s.hidden = !bambu || sel === NEW || !f || f.ext !== '.stl';
   if (s.hidden) return;
-  s.disabled = planning;
-  s.innerHTML = planning ? '<i class="sspin"></i>Getting it ready…'
-    : `<img src="/api/appicon?id=bambu" alt="" onerror="this.style.display='none'">Open Print-Ready`;
+  const working = !!(w && w.file === f.file && busy.has(chatKey(sel))), asking = !!(w && w.file === f.file) && !working;
+  s.disabled = working;
+  s.innerHTML = working ? '<i class="sspin"></i>Getting it ready…'
+    : `<img src="/api/appicon?id=bambu" alt="" onerror="this.style.display='none'">` + (asking ? 'Answer in the chat…' : 'Open Print-Ready');
   s.title = f.supports ? 'Open in Bambu Studio, tuned for this part and ready to slice'
     : 'Claude tunes supports, bridges, layers, cooling and the rest for this version (a minute or two), then Bambu Studio opens it ready to slice';
 }
@@ -1531,6 +1532,7 @@ function makeChat({ msgs, form, input, sendBtn, clearBtn, key, context, onSend, 
       turn.sk = turn.k.startsWith('part:') ? turn.k.slice(5) : '';
       c.msgs.push(pics.length ? { role: 'user', text, images: pics.map(x => x.url) } : { role: 'user', text });
       busy.set(turn.k, turn); save(); renderChats();
+      if (supportsPending.has(turn.k) && data && sel) renderDetail(); // Open Print-Ready shows it's working again
       const message = (text || 'See the attached picture.') + (pics.length ? '\n\n[Attached pictures: ' + pics.map(x => x.path).join(' | ') + ']' : '');
       onSend && onSend();
       let res;

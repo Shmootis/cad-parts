@@ -11,7 +11,11 @@ Run from the parts folder on the warm worker (numpy comes with build123d):
       Plan file (JSON):
         {"stl": "<part>/<file>.stl",           the model, already in its print orientation
          "angle": 45,                           the --angle the region ids came from (same as analyze)
-         "filament": "Bambu PETG HF @BBL X2D 0.4 nozzle",   a stock Bambu filament profile (see `profiles`)
+         "filament": "Bambu PETG HF @BBL X2D 0.4 nozzle",   the part's filament: a stock Bambu profile (see `profiles`)
+         "support_filament": "Bambu PLA Basic @BBL X2D 0.4 nozzle",   optional 2nd filament (AMS) for supports or
+                                                its interface: then set support_interface_filament / support_filament
+                                                to "2" (0 = same as the part). Filament settings given once apply
+                                                to filament 1; give a list [f1, f2] to set both.
          "printer": "Bambu Lab X2D 0.4 nozzle", "process": "0.20mm Standard @BBL X2D",       optional
          "settings": {"enable_support": "1", "support_type": "tree(auto)", ...},   Bambu process keys
          "enforce": [1, 4],  "block": [2],      region ids from analyze: paint "support here" / "no support here"
@@ -189,31 +193,44 @@ def _stock(printer: str, process: str, filament: str) -> dict:
 REF_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "CAD Parts" / "bambu-settings"
 
 
-def reference(printer: str, process: str, filament: str) -> dict | None:
-    """Every setting Bambu Studio has (600+) with its stock value for this printer / process / filament: Bambu fills
-    them in when it re-saves a tiny project. Cached per combination and Bambu version (first time ~5 s)."""
+def reference(printer: str, process: str, filaments: list[str]) -> dict | None:
+    """Every setting Bambu Studio has (600+) with its stock value for this printer / process / filament(s): Bambu's
+    own command line builds a project from a cube with those presets. Cached per combination and Bambu version."""
     exe = next((p for p in BAMBU_EXE if p.is_file()), None)
     if not exe:
         return None
-    key = hashlib.sha1(f"{printer}|{process}|{filament}|{exe.stat().st_mtime}".encode()).hexdigest()[:16]
+    key = hashlib.sha1(f"{printer}|{process}|{'|'.join(filaments)}|{exe.stat().st_mtime}|2".encode()).hexdigest()[:16]
     cache = REF_DIR / f"{key}.json"
     if cache.is_file():
         return json.loads(cache.read_text(encoding="utf-8"))
     tmp = Path(tempfile.mkdtemp(prefix="cadparts-ref-"))
+
+    def flat(kind, name):
+        d = _profile(kind, name)
+        d.pop("inherits", None)
+        d.update({"from": "system", "name": name})
+        f = tmp / f"{kind}-{len(list(tmp.iterdir()))}.json"
+        f.write_text(json.dumps(d), encoding="utf-8")
+        return str(f)
     try:
-        cube = np.array([[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0], [0, 0, 10], [10, 0, 10], [10, 10, 10], [0, 10, 10]], float)
-        faces = np.array([[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5],
-                          [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]])
-        proj = _stock(printer, process, filament)
-        proj["different_settings_to_system"] = ["", "", ""]
-        f = tmp / "ref.3mf"
-        write_3mf(f, "ref", cube, faces, {}, {}, proj, _profile("machine", printer), "")
-        if bambu_resave(f, need_paint=False):
+        pts = [(0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0), (0, 0, 10), (10, 0, 10), (10, 10, 10), (0, 10, 10)]
+        tris = [(0, 2, 1), (0, 3, 2), (4, 5, 6), (4, 6, 7), (0, 1, 5), (0, 5, 4), (1, 2, 6), (1, 6, 5), (2, 3, 7), (2, 7, 6), (3, 0, 4), (3, 4, 7)]
+        (tmp / "cube.stl").write_text("solid c\n" + "".join(
+            "facet normal 0 0 0\nouter loop\n" + "".join("vertex %g %g %g\n" % pts[i] for i in t) + "endloop\nendfacet\n"
+            for t in tris) + "endsolid c\n", encoding="ascii")
+        cmd = [str(exe), "--load-settings", f"{flat('machine', printer)};{flat('process', process)}",
+               "--load-filaments", ";".join(flat("filament", f) for f in filaments),
+               "--export-3mf", "ref.3mf", "--outputdir", str(tmp), str(tmp / "cube.stl")]
+        subprocess.run(cmd, capture_output=True, timeout=180, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        out = tmp / "ref.3mf"
+        if not (out.is_file() and zipfile.is_zipfile(out)):
             return None
-        ref = json.loads(zipfile.ZipFile(f).read("Metadata/project_settings.config"))
+        ref = json.loads(zipfile.ZipFile(out).read("Metadata/project_settings.config"))
         REF_DIR.mkdir(parents=True, exist_ok=True)
         cache.write_text(json.dumps(ref), encoding="utf-8")
         return ref
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+        return None
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -223,9 +240,11 @@ def _kind(k: str, printer: str, filament: str) -> int:
     return 1 if k in _profile("filament", filament) else 2 if k in _profile("machine", printer) else 0
 
 
-def project_settings(printer: str, process: str, filament: str, settings: dict) -> dict:
-    """The project's settings: Bambu's full stock set for this printer / process / filament, with the plan's changes."""
-    ref = reference(printer, process, filament)
+def project_settings(printer: str, process: str, filaments: list[str], settings: dict) -> dict:
+    """The project's settings: Bambu's full stock set for this printer / process / filament(s), with the plan's
+    changes. Filament 1 is the part's; filament 2 (optional) is for supports or their interface."""
+    filament, nf = filaments[0], len(filaments)
+    ref = reference(printer, process, filaments)
     out = dict(ref) if ref else _stock(printer, process, filament)
     if ref:
         unknown = [k for k in settings if k not in ref]
@@ -234,13 +253,27 @@ def project_settings(printer: str, process: str, filament: str, settings: dict) 
             raise SystemExit("Not Bambu setting names: " + "; ".join(
                 k + (f" (did you mean {', '.join(hint(k))}?)" if hint(k) else "") for k in unknown)
                 + ". `settings <word>` lists the real ones.")
-    for k, v in settings.items():  # one value for a per-nozzle / per-filament list setting fills every slot
+    for k, v in settings.items():
         base = out.get(k)
-        out[k] = v if isinstance(v, list) else [str(v)] * len(base) if isinstance(base, list) and base else str(v)
+        if isinstance(v, list) or not isinstance(base, list) or not base:
+            out[k] = v if isinstance(v, list) else str(v)
+        elif _kind(k, printer, filament) == 1 and nf > 1 and len(base) % nf == 0:
+            per = len(base) // nf  # a filament setting given once is for the part's filament (filament 1) only
+            out[k] = [str(v)] * per + base[per:]
+        else:  # one value for a per-nozzle list setting fills every slot
+            out[k] = [str(v)] * len(base)
+    if nf > 1:  # one colour and nozzle per filament (Bambu's command line leaves these at one entry)
+        cols = [(_profile("filament", f).get("default_filament_colour") or [""])[0] or c
+                for f, c in zip(filaments, ["#00AE42", "#FFFFFF", "#F2754E", "#2850E0"])]
+        out["filament_colour"] = cols
+        for k in ("filament_map", "filament_map_2", "filament_nozzle_map", "filament_volume_map", "default_filament_colour"):
+            if isinstance(out.get(k), list) and len(out[k]) == 1:
+                out[k] = out[k] * nf if k != "default_filament_colour" else [""] * nf
     changed = [k for k in settings if str(out[k]) != str((ref or {}).get(k)) and k != "curr_bed_type"]
-    diff = [";".join(sorted(k for k in changed if _kind(k, printer, filament) == slot)) for slot in range(3)]
+    diff = [";".join(sorted(k for k in changed if _kind(k, printer, filament) == slot)) for slot in range(2)]
+    diff = [diff[0]] + [diff[1]] + [""] * (nf - 1) + [";".join(sorted(k for k in changed if _kind(k, printer, filament) == 2))]
     # without this list Bambu Studio puts the stock values back when it opens the project
-    out.update({"printer_settings_id": printer, "print_settings_id": process, "filament_settings_id": [filament],
+    out.update({"printer_settings_id": printer, "print_settings_id": process, "filament_settings_id": list(filaments),
                 "from": "project", "different_settings_to_system": diff})
     return out, _profile("machine", printer)
 
@@ -388,10 +421,14 @@ def cmd_build(args: list[str]) -> None:
         for f in by_id[i]["faces"]:
             paint[f] = "8"  # 8 = support blocker
     settings = {k: v for k, v in (plan.get("settings") or {}).items()}
-    if str(settings.get("support_type", "")).startswith("tree") and "support_style" not in settings:
-        settings["support_style"] = "tree_organic"  # Bambu's "default" style for trees is the older, harder-to-remove kind
+    fils = [plan.get("filament") or DEFAULTS["filament"]] + ([plan["support_filament"]] if plan.get("support_filament") else [])
+    if len(fils) > 1 and "2" not in (str(settings.get("support_filament", "0")), str(settings.get("support_interface_filament", "0"))):
+        raise SystemExit('The plan loads a second filament ("support_filament") but no support uses it: set '
+                         'support_interface_filament "2" (just the contact layers) and/or support_filament "2" (the whole support).')
+    if len(fils) == 1 and "2" in (str(settings.get("support_filament", "0")), str(settings.get("support_interface_filament", "0"))):
+        raise SystemExit('Supports are set to filament 2, but the plan has no "support_filament" profile for it.')
     proj, machine = project_settings(plan.get("printer") or DEFAULTS["printer"], plan.get("process") or DEFAULTS["process"],
-                                     plan.get("filament") or DEFAULTS["filament"], settings)
+                                     fils, settings)
     out = plan_path.with_suffix(".3mf")
     printer, filament = plan.get("printer") or DEFAULTS["printer"], plan.get("filament") or DEFAULTS["filament"]
     obj = {k: str(v) for k, v in settings.items()  # the object also carries the process ones (Objects tab)
@@ -409,7 +446,7 @@ def cmd_build(args: list[str]) -> None:
             raise SystemExit("Bambu Studio didn't accept: " + "; ".join(bad) + ". Fix or drop these and build again.")
     enf = sum(by_id[i]["area"] for i in plan.get("enforce", []))
     blk = sum(by_id[i]["area"] for i in plan.get("block", []))
-    print(f"Wrote {out} ({proj['printer_settings_id']}, {proj['print_settings_id']}, {proj['filament_settings_id'][0]}). "
+    print(f"Wrote {out} ({proj['printer_settings_id']}, {proj['print_settings_id']}, {' + '.join(proj['filament_settings_id'])}). "
           f"Painted: support on {len(plan.get('enforce', []))} region(s) / {round(enf, 1)} mm2, blocked on "
           f"{len(plan.get('block', []))} / {round(blk, 1)} mm2. Settings: {json.dumps(settings)}." + (f" Note: {note}." if note else ""))
 
@@ -418,11 +455,12 @@ def cmd_settings(args: list[str]) -> None:
     opt = lambda name, d: args[args.index(name) + 1] if name in args else d
     printer, process, filament = opt("--printer", DEFAULTS["printer"]), opt("--process", DEFAULTS["process"]), opt("--filament", DEFAULTS["filament"])
     words = [a.lower() for i, a in enumerate(args) if not a.startswith("--") and (i == 0 or not args[i - 1].startswith("--"))]
-    ref = reference(printer, process, filament)
+    fils = [filament] + ([opt("--support-filament", "")] if "--support-filament" in args else [])
+    ref = reference(printer, process, fils)
     if not ref:
         raise SystemExit("Bambu Studio isn't installed here, so its settings can't be listed.")
     keys = sorted(k for k in ref if not words or any(w in k.lower() for w in words))
-    print(f"Stock values for {printer} / {process} / {filament} ({len(keys)} of {len(ref)} settings"
+    print(f"Stock values for {printer} / {process} / {' + '.join(fils)} ({len(keys)} of {len(ref)} settings"
           f"{' matching ' + ', '.join(words) if words else ''}). Lists are per nozzle / per filament: one value fills them all.")
     for k in keys:
         print(f"  {k} = {json.dumps(ref[k])[:120]}")
