@@ -21,11 +21,17 @@ Run from the parts folder on the warm worker (numpy comes with build123d):
   uv run --python 3.12 <app>/run.py <app>/supports.py profiles [filter]
       Lists the stock Bambu printer / process / filament profiles on this PC.
 
+  uv run --python 3.12 <app>/run.py <app>/supports.py settings [words...] [--filament NAME] [--process NAME]
+      Every Bambu setting whose name contains one of the words, with its stock value for that combination.
+      "settings" in a plan may hold any of them (process, filament or project ones such as curr_bed_type).
+
 support_type: "tree(auto)" / "normal(auto)" support every overhang past support_threshold_angle (plus enforced
 regions; blocked regions get none). "tree(manual)" / "normal(manual)" support ONLY the enforced regions.
 """
 from __future__ import annotations
 
+import difflib
+import hashlib
 import json
 import os
 import shutil
@@ -127,7 +133,10 @@ def analyse(stl: Path, angle: float) -> dict:
     for i, r in enumerate(regions, 1):
         r["id"] = i
     lo, hi = verts.min(axis=0), verts.max(axis=0)
-    return {"stl": stl, "angle": angle, "verts": verts, "faces": faces, "regions": regions,
+    vol = float(abs((v[:, 0] * np.cross(v[:, 1], v[:, 2])).sum()) / 6)
+    up = nrm[:, 2] > 0.99
+    return {"stl": stl, "angle": angle, "verts": verts, "faces": faces, "regions": regions, "volume": round(vol / 1000, 1),
+            "top_area": round(float(area[up].sum()), 1), "outer_area": round(float(area.sum()), 1),
             "size": [round(float(x), 1) for x in hi - lo], "bed_area": round(float(area[on_bed].sum()), 1),
             "x_range": [round(float(lo[0]), 1), round(float(hi[0]), 1)], "y_range": [round(float(lo[1]), 1), round(float(hi[1]), 1)]}
 
@@ -165,22 +174,75 @@ def _profile(kind: str, name: str) -> dict:
     return d
 
 
-def project_settings(printer: str, process: str, filament: str, settings: dict) -> dict:
-    m, pr, f = _profile("machine", printer), _profile("process", process), _profile("filament", filament)
-    # Stock profiles only list what differs from Bambu's built-in defaults, so names aren't checked here:
-    # cmd_build checks what Bambu Studio kept after it re-saves the project.
+def _stock(printer: str, process: str, filament: str) -> dict:
+    """The stock profiles merged (only what they list: Bambu's built-in defaults fill in the rest)."""
     out = {}
-    for d in (m, pr, f):
+    for d in (_profile("machine", printer), _profile("process", process), _profile("filament", filament)):
         out.update(d)
     for k in ("name", "from", "instantiation", "setting_id", "filament_id", "inherits", "description"):
         out.pop(k, None)
-    out.update({k: (str(v) if not isinstance(v, list) else v) for k, v in settings.items()})
     out.update({"printer_settings_id": printer, "print_settings_id": process, "filament_settings_id": [filament],
-                "from": "project", "version": "02.09.00.83",
-                # which process settings differ from the stock preset: without this list Bambu Studio puts the stock
-                # values back when it opens the project (support showed as off; only the per-object copy stayed)
-                "different_settings_to_system": [";".join(sorted(k for k, v in settings.items() if str(pr.get(k)) != str(v))), "", ""]})
-    return out, m
+                "from": "project", "version": "02.09.00.83"})
+    return out
+
+
+REF_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "CAD Parts" / "bambu-settings"
+
+
+def reference(printer: str, process: str, filament: str) -> dict | None:
+    """Every setting Bambu Studio has (600+) with its stock value for this printer / process / filament: Bambu fills
+    them in when it re-saves a tiny project. Cached per combination and Bambu version (first time ~5 s)."""
+    exe = next((p for p in BAMBU_EXE if p.is_file()), None)
+    if not exe:
+        return None
+    key = hashlib.sha1(f"{printer}|{process}|{filament}|{exe.stat().st_mtime}".encode()).hexdigest()[:16]
+    cache = REF_DIR / f"{key}.json"
+    if cache.is_file():
+        return json.loads(cache.read_text(encoding="utf-8"))
+    tmp = Path(tempfile.mkdtemp(prefix="cadparts-ref-"))
+    try:
+        cube = np.array([[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0], [0, 0, 10], [10, 0, 10], [10, 10, 10], [0, 10, 10]], float)
+        faces = np.array([[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5],
+                          [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]])
+        proj = _stock(printer, process, filament)
+        proj["different_settings_to_system"] = ["", "", ""]
+        f = tmp / "ref.3mf"
+        write_3mf(f, "ref", cube, faces, {}, {}, proj, _profile("machine", printer), "")
+        if bambu_resave(f, need_paint=False):
+            return None
+        ref = json.loads(zipfile.ZipFile(f).read("Metadata/project_settings.config"))
+        REF_DIR.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps(ref), encoding="utf-8")
+        return ref
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _kind(k: str, printer: str, filament: str) -> int:
+    """Slot in different_settings_to_system: 0 process, 1 filament, 2 printer."""
+    return 1 if k in _profile("filament", filament) else 2 if k in _profile("machine", printer) else 0
+
+
+def project_settings(printer: str, process: str, filament: str, settings: dict) -> dict:
+    """The project's settings: Bambu's full stock set for this printer / process / filament, with the plan's changes."""
+    ref = reference(printer, process, filament)
+    out = dict(ref) if ref else _stock(printer, process, filament)
+    if ref:
+        unknown = [k for k in settings if k not in ref]
+        if unknown:
+            hint = lambda k: difflib.get_close_matches(k, list(ref), 3, 0.6)
+            raise SystemExit("Not Bambu setting names: " + "; ".join(
+                k + (f" (did you mean {', '.join(hint(k))}?)" if hint(k) else "") for k in unknown)
+                + ". `settings <word>` lists the real ones.")
+    for k, v in settings.items():  # one value for a per-nozzle / per-filament list setting fills every slot
+        base = out.get(k)
+        out[k] = v if isinstance(v, list) else [str(v)] * len(base) if isinstance(base, list) and base else str(v)
+    changed = [k for k in settings if str(out[k]) != str((ref or {}).get(k)) and k != "curr_bed_type"]
+    diff = [";".join(sorted(k for k in changed if _kind(k, printer, filament) == slot)) for slot in range(3)]
+    # without this list Bambu Studio puts the stock values back when it opens the project
+    out.update({"printer_settings_id": printer, "print_settings_id": process, "filament_settings_id": [filament],
+                "from": "project", "different_settings_to_system": diff})
+    return out, _profile("machine", printer)
 
 
 # ---------------------------------------------------------------- 3MF
@@ -248,7 +310,7 @@ def write_3mf(out: Path, name: str, verts: np.ndarray, faces: np.ndarray, paint:
         z.writestr("Metadata/project_settings.config", json.dumps(proj, indent=1))
 
 
-def bambu_resave(path: Path) -> str:
+def bambu_resave(path: Path, need_paint: bool = True) -> str:
     """Let Bambu Studio load the project and save it again (no slicing): it fills in what a hand-made file lacks
     and adds the plate pictures. Returns '' or why it was skipped (the hand-made file still opens)."""
     exe = next((p for p in BAMBU_EXE if p.is_file()), None)
@@ -262,7 +324,7 @@ def bambu_resave(path: Path) -> str:
         res = tmp / "out.3mf"
         if r.returncode == 0 and res.is_file() and zipfile.is_zipfile(res):
             with zipfile.ZipFile(res) as z:
-                if not any("paint_supports" in z.read(n).decode("utf-8", "replace") for n in z.namelist() if n.endswith(".model")) \
+                if need_paint and not any("paint_supports" in z.read(n).decode("utf-8", "replace") for n in z.namelist() if n.endswith(".model")) \
                         and "paint_supports" in zipfile.ZipFile(path).read("3D/3dmodel.model").decode():
                     return "Bambu Studio dropped the painted regions on re-save, kept the plain project"
             shutil.copyfile(res, path)
@@ -284,17 +346,26 @@ def cmd_analyze(args: list[str]) -> None:
     print(f"{a['stl']}: {a['size'][0]} x {a['size'][1]} x {a['size'][2]} mm (x {a['x_range']}, y {a['y_range']}), "
           f"{a['bed_area']} mm2 on the bed. Overhangs flatter than {angle} deg from horizontal: {len(rs)} region(s), "
           f"{round(sum(r['area'] for r in rs), 1)} mm2.")
-    print("slope = degrees from horizontal (0 = flat ceiling). height = above the bed. below = what support under it would stand on.")
+    base = max(a["bed_area"], 1e-6) ** 0.5
+    print(f"Part: {a['volume']} cm3, {a['size'][2]} mm tall, {a['bed_area']} mm2 touching the bed (about {round(base, 1)} mm square), "
+          f"height / base = {round(a['size'][2] / base, 1)}" + ("  TALL ON A SMALL BASE: may wobble or tip, think brim" if a["size"][2] / base > 3 else "")
+          + f". Flat top surfaces: {a['top_area']} mm2.")
+    print("slope = degrees from horizontal (0 = flat ceiling). height = above the bed. width = narrower side of the region "
+          "(the span a bridge has to cross if it's a FLAT roof). below = what support under it would stand on.")
     shown = [r for r in rs if r["area"] >= 1][:60]
     for r in shown:
         below = "bed" if r["lands_on_model"] == 0 else f"the part at z={r['model_below_z']} ({int(r['lands_on_model'] * 100)}%)"
         flat = " FLAT" if r["slope_min"] < 3 else ""
-        print(f"  #{r['id']}: {r['area']} mm2, height {r['z'][0]}-{r['z'][1]}, slope {r['slope_min']}-{r['slope_avg']} deg{flat}, "
-              f"x {r['x'][0]}..{r['x'][1]} y {r['y'][0]}..{r['y'][1]}, below: {below}")
+        curved = " CURVED (round hole / arch roof)" if r["slope_avg"] - r["slope_min"] > 6 and r["z"][1] - r["z"][0] > 1 else ""
+        width = round(min(r["x"][1] - r["x"][0], r["y"][1] - r["y"][0]), 1)
+        print(f"  #{r['id']}: {r['area']} mm2, height {r['z'][0]}-{r['z'][1]}, slope {r['slope_min']}-{r['slope_avg']} deg{flat}{curved}, "
+              f"width {width} mm, x {r['x'][0]}..{r['x'][1]} y {r['y'][0]}..{r['y'][1]}, below: {below}")
     rest = rs[len(shown):]
     if rest:
         print(f"  ...and {len(rest)} smaller region(s), {round(sum(r['area'] for r in rest), 1)} mm2 in all (ids #{rest[0]['id']}-#{rest[-1]['id']})")
-    print("Hints: a FLAT region spanning under ~10 mm between walls usually bridges fine without support. Tiny regions "
+    print("Hints: a FLAT region spanning under ~10 mm between walls usually bridges fine without support; longer bridges "
+          "want thick_bridges, slower bridge_speed / filament_bridge_speed, bridge_flow ~0.9 and full overhang fan. "
+          "A CURVED roof (sideways hole) droops at its top: slower overhang speeds and more fan help. Tiny regions "
           "(< ~5 mm2) are often fine too. Support standing on the part leaves scars there.")
 
 
@@ -317,16 +388,23 @@ def cmd_build(args: list[str]) -> None:
         for f in by_id[i]["faces"]:
             paint[f] = "8"  # 8 = support blocker
     settings = {k: v for k, v in (plan.get("settings") or {}).items()}
+    if str(settings.get("support_type", "")).startswith("tree") and "support_style" not in settings:
+        settings["support_style"] = "tree_organic"  # Bambu's "default" style for trees is the older, harder-to-remove kind
     proj, machine = project_settings(plan.get("printer") or DEFAULTS["printer"], plan.get("process") or DEFAULTS["process"],
                                      plan.get("filament") or DEFAULTS["filament"], settings)
     out = plan_path.with_suffix(".3mf")
-    write_3mf(out, stl.stem, a["verts"], a["faces"], paint, {k: str(v) for k, v in settings.items()}, proj, machine,
-              plan.get("why", ""))
-    note = bambu_resave(out)
+    printer, filament = plan.get("printer") or DEFAULTS["printer"], plan.get("filament") or DEFAULTS["filament"]
+    obj = {k: str(v) for k, v in settings.items()  # the object also carries the process ones (Objects tab)
+           if not isinstance(proj[k], list) and _kind(k, printer, filament) == 0 and k != "curr_bed_type"}
+    write_3mf(out, stl.stem, a["verts"], a["faces"], paint, obj, proj, machine, plan.get("why", ""))
+    note = bambu_resave(out, need_paint=bool(paint))
+    if plan.get("planner") != 2:  # marks a full print-ready plan (the dashboard redoes older, supports-only ones)
+        plan["planner"] = 2
+        plan_path.write_text(json.dumps(plan, indent=2), encoding="utf-8")
     if not note:  # Bambu re-saved it: every setting it doesn't know or rejects is missing or changed now
         kept = json.loads(zipfile.ZipFile(out).read("Metadata/project_settings.config"))
         bad = [f"{k}={v!r} ({'not a Bambu setting' if k not in kept else 'Bambu kept ' + repr(kept[k])})"
-               for k, v in settings.items() if str(kept.get(k)) != str(v)]
+               for k, v in settings.items() if str(kept.get(k)) != str(proj[k])]
         if bad:
             raise SystemExit("Bambu Studio didn't accept: " + "; ".join(bad) + ". Fix or drop these and build again.")
     enf = sum(by_id[i]["area"] for i in plan.get("enforce", []))
@@ -334,6 +412,20 @@ def cmd_build(args: list[str]) -> None:
     print(f"Wrote {out} ({proj['printer_settings_id']}, {proj['print_settings_id']}, {proj['filament_settings_id'][0]}). "
           f"Painted: support on {len(plan.get('enforce', []))} region(s) / {round(enf, 1)} mm2, blocked on "
           f"{len(plan.get('block', []))} / {round(blk, 1)} mm2. Settings: {json.dumps(settings)}." + (f" Note: {note}." if note else ""))
+
+
+def cmd_settings(args: list[str]) -> None:
+    opt = lambda name, d: args[args.index(name) + 1] if name in args else d
+    printer, process, filament = opt("--printer", DEFAULTS["printer"]), opt("--process", DEFAULTS["process"]), opt("--filament", DEFAULTS["filament"])
+    words = [a.lower() for i, a in enumerate(args) if not a.startswith("--") and (i == 0 or not args[i - 1].startswith("--"))]
+    ref = reference(printer, process, filament)
+    if not ref:
+        raise SystemExit("Bambu Studio isn't installed here, so its settings can't be listed.")
+    keys = sorted(k for k in ref if not words or any(w in k.lower() for w in words))
+    print(f"Stock values for {printer} / {process} / {filament} ({len(keys)} of {len(ref)} settings"
+          f"{' matching ' + ', '.join(words) if words else ''}). Lists are per nozzle / per filament: one value fills them all.")
+    for k in keys:
+        print(f"  {k} = {json.dumps(ref[k])[:120]}")
 
 
 def cmd_profiles(args: list[str]) -> None:
@@ -346,9 +438,9 @@ def cmd_profiles(args: list[str]) -> None:
 
 def main() -> None:
     try:
-        if len(sys.argv) < 2 or sys.argv[1] not in ("analyze", "build", "profiles"):
+        if len(sys.argv) < 2 or sys.argv[1] not in ("analyze", "build", "profiles", "settings"):
             raise SystemExit(__doc__)
-        {"analyze": cmd_analyze, "build": cmd_build, "profiles": cmd_profiles}[sys.argv[1]](sys.argv[2:])
+        {"analyze": cmd_analyze, "build": cmd_build, "profiles": cmd_profiles, "settings": cmd_settings}[sys.argv[1]](sys.argv[2:])
     except SystemExit as e:  # print the reason: the warm worker doesn't pass SystemExit text through
         if isinstance(e.code, str):
             print("ERROR: " + e.code, flush=True)

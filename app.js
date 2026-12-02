@@ -598,19 +598,19 @@ $('pmenu').onclick = e => {
 // The colour a part's model is shown in (viewer and picture only: the files have no colour). '' = the default grey.
 const COLORS = [['', 'Default'], ['#f2f2ee', 'White'], ['#8a8d91', 'Grey'], ['#2a2a2c', 'Black'], ['#d6362f', 'Red'], ['#f07f1c', 'Orange'],
   ['#f2c531', 'Yellow'], ['#3fa34d', 'Green'], ['#2f6fd6', 'Blue'], ['#7d4fc4', 'Purple']];
-// Open with Supports: one click. If this version already has a support plan, Bambu Studio opens it straight away.
+// Open Print-Ready: one click. If this version already has a print-ready project, Bambu Studio opens it straight away.
 // Otherwise Claude plans one in this part's chat (the app measures the overhangs, Claude picks settings and regions,
 // supports.py writes a Bambu project with them painted in) and Bambu Studio opens it as soon as it's built.
 const supportsPending = new Map(); // chat key -> {part, file} waiting for its plan
 const openSupports = (name, file) => post(`/api/open?app=bambu&path=${encodeURIComponent(name + '/' + file)}&supports=1`)
-  .then(r => toast(r.ok ? 'Opening in Bambu Studio with supports' : 'Bambu Studio: ' + (r.error || 'failed')));
+  .then(r => toast(r.ok ? 'Opening in Bambu Studio, ready to slice' : 'Bambu Studio: ' + (r.error || 'failed')));
 function planSupports() {
   const p = sel && sel !== NEW && part(sel), f = p && allFiles(p).find(x => x.file === selFile);
   if (!f || f.ext !== '.stl') { toast('Pick an STL version first'); return; }
   if (f.supports) { openSupports(p.name, f.file); return; }
   if (busy.has(chatKey(sel))) { toast('Claude is still working on this part'); return; }
   supportsPending.set(chatKey(sel), { part: p.name, file: f.file });
-  editChat.send(`Plan supports for ${f.file}.`);
+  editChat.send(`Make ${f.file} print-ready.`);
   renderOpenButtons(f);
 }
 async function supportsTurnEnded(k) { // a chat turn finished: open its support plan if one was waiting
@@ -618,7 +618,7 @@ async function supportsTurnEnded(k) { // a chat turn finished: open its support 
   supportsPending.delete(k);
   const p = part(w.part), f = p && allFiles(p).find(x => x.file === w.file);
   if (f && f.supports) openSupports(w.part, w.file);
-  else toast("Supports weren't planned, see the chat");
+  else toast("It isn't ready yet, see the chat");
   if (sel === w.part) renderOpenButtons(f);
 }
 async function setColor(name, c) {
@@ -692,15 +692,15 @@ function renderOpenButtons(f) {
   b.disabled = !f;
   b.innerHTML = `<img src="/api/appicon?id=${encodeURIComponent(a.id)}" alt="" onerror="this.style.display='none'">Open in Slicer`;
   b.title = 'Open in ' + a.name;
-  // Open with Supports: Bambu Studio only (it reads the painted supports), STL versions only
+  // Open Print-Ready: Bambu Studio only (it reads the painted supports), STL versions only
   const s = $('bSupports'), bambu = appById('bambu'), planning = supportsPending.has(chatKey(sel));
   s.hidden = !bambu || sel === NEW || !f || f.ext !== '.stl';
   if (s.hidden) return;
   s.disabled = planning;
-  s.innerHTML = planning ? '<i class="sspin"></i>Planning supports…'
-    : `<img src="/api/appicon?id=bambu" alt="" onerror="this.style.display='none'">Open with Supports`;
-  s.title = f.supports ? 'Open in Bambu Studio with the planned supports'
-    : 'Claude plans supports for this version (about a minute), then Bambu Studio opens with them';
+  s.innerHTML = planning ? '<i class="sspin"></i>Getting it ready…'
+    : `<img src="/api/appicon?id=bambu" alt="" onerror="this.style.display='none'">Open Print-Ready`;
+  s.title = f.supports ? 'Open in Bambu Studio, tuned for this part and ready to slice'
+    : 'Claude tunes supports, bridges, layers, cooling and the rest for this version (a minute or two), then Bambu Studio opens it ready to slice';
 }
 $('bSlicer').onclick = () => { const a = slicerApp(); if (a) openWith(a.id); };
 $('bSupports').onclick = planSupports;
