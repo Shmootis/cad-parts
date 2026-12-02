@@ -593,7 +593,7 @@ $('pmenu').onclick = e => {
   if (b.dataset.cat !== undefined) { setCategory(sel, b.dataset.cat); $('pmenu').hidden = true; return; }
   $('pmenu').hidden = true;
   if (b.dataset.a === 'dup') duplicatePart();
-  if (b.dataset.a === 'psetup') planSupports(true);
+  if (b.dataset.a === 'psetup') openPrintSetup();
   else if (b.dataset.a === 'delete' && sel && sel !== NEW) deleteItem(sel);
 };
 // The colour a part's model is shown in (viewer and picture only: the files have no colour). '' = the default grey.
@@ -605,13 +605,19 @@ const COLORS = [['', 'Default'], ['#f2f2ee', 'White'], ['#8a8d91', 'Grey'], ['#2
 const supportsPending = new Map(); // chat key -> {part, file} waiting for its plan
 const openSupports = (name, file) => post(`/api/open?app=bambu&path=${encodeURIComponent(name + '/' + file)}&supports=1`)
   .then(r => toast(r.ok ? 'Opening in Bambu Studio, ready to slice' : 'Bambu Studio: ' + (r.error || 'failed')));
-function planSupports(force) {
+// Open Print-Ready shows Print Setup every time, filled in with the last answers: unchanged answers open the project
+// that's already built, changed ones rebuild it. The Print Setup button (and ⋯ > Print Setup…) only saves the answers.
+function planSupports() {
   $('pmenu').hidden = true;
   const p = sel && sel !== NEW && part(sel), f = p && allFiles(p).find(x => x.file === selFile);
   if (!f || f.ext !== '.stl') { toast('Pick an STL version first'); return; }
-  if (f.supports && force !== true) { openSupports(p.name, f.file); return; }
-  if (busy.has(chatKey(sel))) { toast('Claude is still working on this part'); return; }
-  printSetup(p.name, f);
+  printSetup(p.name, f, 'open');
+}
+function openPrintSetup() {
+  $('pmenu').hidden = true;
+  const p = sel && sel !== NEW && part(sel), f = p && allFiles(p).find(x => x.file === selFile);
+  if (!f || f.ext !== '.stl') { toast('Pick an STL version first'); return; }
+  printSetup(p.name, f, 'save');
 }
 // Print Setup: the questions that decide the print (filament, interface layers and their filament, what it's for,
 // plate), asked up front in one small form instead of in the chat. Answers are kept per part and filled in next time.
@@ -651,9 +657,10 @@ function filPicker(id, list, freq, value, same) {
 }
 const radio = (name, v) => document.querySelectorAll(`[name=${name}]`).forEach(i => { i.checked = i.value === v; });
 const radioVal = name => document.querySelector(`[name=${name}]:checked`)?.value;
-async function printSetup(name, f) {
+async function printSetup(name, f, mode = 'open') {
   const box = $('psetup'), rel = name + '/' + f.file;
   $('psErr').textContent = ''; $('psSup').hidden = false;
+  $('psGo').textContent = mode === 'save' ? 'Save' : f.supports ? 'Open' : 'Build & Open';
   box.hidden = false;
   const r = await (await fetch('/api/printsetup?path=' + encodeURIComponent(rel))).json().catch(() => ({ ok: false }));
   if (box.hidden) return; // cancelled while loading
@@ -666,20 +673,39 @@ async function printSetup(name, f) {
   radio('psWhere', sv.where || 'aux'); radio('psUse', sv.purpose || '');
   $('psNote').value = sv.note || '';
   $('psSup').hidden = !!(r.summary && !r.summary.spots); // nothing overhangs: no support questions
-  const show = () => { const on = radioVal('psIf') === 'yes'; $('psIfBox').hidden = !on; $('psIfMore').hidden = !on || !$('psIfFil').dataset.value; };
-  document.querySelectorAll('[name=psIf]').forEach(i => { i.onchange = show; }); $('psIfFil').onchange = show; show();
+  const gather = () => {
+    const ifFil = $('psIfFil').dataset.value;
+    return { filament: $('psFil').dataset.value, interface: radioVal('psIf') || 'yes', interface_filament: ifFil,
+      where: radioVal('psWhere') || 'aux', whole_support: ifFil && radioVal('psAll') === 'yes' ? 'yes' : 'no',
+      purpose: radioVal('psUse') || '', plate: $('psPlate').value, note: $('psNote').value.trim() };
+  };
+  // the answers this version's project was built with (older projects: the saved answers they were made from)
+  const builtWith = f.supports ? (r.built || sv) : null;
+  const unchanged = () => !!builtWith && Object.keys(gather()).every(k => (gather()[k] || '') === (builtWith[k] || '')
+    || (k === 'interface' && !builtWith[k] && gather()[k] === 'yes') || (k === 'where' && !builtWith[k] && gather()[k] === 'aux')
+    || (k === 'whole_support' && !builtWith[k] && gather()[k] === 'no'));
+  const label = () => { $('psGo').textContent = mode === 'save' ? 'Save' : unchanged() ? 'Open' : f.supports ? 'Rebuild & Open' : 'Build & Open'; };
+  const show = () => { const on = radioVal('psIf') === 'yes'; $('psIfBox').hidden = !on; $('psIfMore').hidden = !on || !$('psIfFil').dataset.value; label(); };
+  document.querySelectorAll('[name=psIf]').forEach(i => { i.onchange = show; }); $('psIfFil').onchange = show; $('psFil').onchange = label;
+  $('psForm').oninput = $('psForm').onchange = label; show();
   setTimeout(() => (sv.filament ? $('psGo') : $('psFil').querySelector('input')).focus(), 0);
   $('psCancel').onclick = () => { box.hidden = true; };
   box.onclick = e => { if (e.target === box) box.hidden = true; };
   $('psForm').onsubmit = async e => {
     e.preventDefault();
-    const ifFil = $('psIfFil').dataset.value;
-    const a = { filament: $('psFil').dataset.value, interface: radioVal('psIf') || 'yes', interface_filament: ifFil,
-      where: radioVal('psWhere') || 'aux', whole_support: ifFil && radioVal('psAll') === 'yes' ? 'yes' : 'no',
-      purpose: radioVal('psUse') || '', plate: $('psPlate').value, note: $('psNote').value.trim() };
+    const a = gather();
     if (!a.filament) { $('psErr').textContent = 'Pick the filament'; $('psFil').querySelector('input').focus(); return; }
+    if (mode === 'save') { // answers only: Open Print-Ready uses them next time
+      const r2 = await postJSON('/api/printsetup?path=' + encodeURIComponent(rel), a);
+      if (!r2.ok) { $('psErr').textContent = "Couldn't save: " + (r2.error || 'failed'); return; }
+      box.hidden = true; toast('Print Setup saved'); return;
+    }
+    if (unchanged()) { // same answers as the project that's already built: just open it
+      postJSON('/api/printsetup?path=' + encodeURIComponent(rel), a);
+      box.hidden = true; openSupports(name, f.file); return;
+    }
     if (busy.has(chatKey(name))) { $('psErr').textContent = 'Claude is still working on this part'; return; }
-    postJSON('/api/printsetup?path=' + encodeURIComponent(rel), a);
+    postJSON('/api/printsetup?path=' + encodeURIComponent(rel), { ...a, build: f.file });
     box.hidden = true;
     const sup = $('psSup').hidden ? 'no overhangs need support (skip supports unless you find a reason)'
       : a.interface === 'no' ? 'supports without interface layers'
@@ -772,17 +798,18 @@ function renderOpenButtons(f) {
   b.title = 'Open in ' + a.name;
   // Open Print-Ready: Bambu Studio only (it reads the painted supports), STL versions only
   const s = $('bSupports'), bambu = appById('bambu'), w = supportsPending.get(chatKey(sel));
-  s.hidden = !bambu || sel === NEW || !f || f.ext !== '.stl';
+  s.hidden = $('bPrintSetup').hidden = !bambu || sel === NEW || !f || f.ext !== '.stl';
   if (s.hidden) return;
   const working = !!(w && w.file === f.file && busy.has(chatKey(sel))), asking = !!(w && w.file === f.file) && !working;
   s.disabled = working;
   s.innerHTML = working ? '<i class="sspin"></i>Getting it ready…'
-    : `<img src="/api/appicon?id=bambu" alt="" onerror="this.style.display='none'">` + (asking ? 'Answer in the chat…' : 'Open Print-Ready');
+    : '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5l1.9 5.1 5.1 1.9-5.1 1.9L12 17.5l-1.9-5.1L5 10.5l5.1-1.9z"/><path d="M19 15.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/></svg>' + (asking ? 'Answer in the chat…' : 'Open Print-Ready');
   s.title = f.supports ? 'Open in Bambu Studio, tuned for this part and ready to slice'
     : 'Claude tunes supports, bridges, layers, cooling and the rest for this version (a minute or two), then Bambu Studio opens it ready to slice';
 }
 $('bSlicer').onclick = () => { const a = slicerApp(); if (a) openWith(a.id); };
 $('bSupports').onclick = planSupports;
+$('bPrintSetup').onclick = openPrintSetup;
 // each app with its own icon; your default slicer and 3D app (Settings) come first in their group
 function renderOwMenu() {
   const f = sel && part(sel) && allFiles(part(sel)).find(x => x.file === selFile);

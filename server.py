@@ -2316,6 +2316,7 @@ def print_setup(rel: str) -> dict:
         saved = json.loads((p.parent / SUPPORT_DIR / "setup.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         saved = {}
+    built = (saved.pop("built", None) or {}).get(p.name) if isinstance(saved, dict) else None
     counts: dict = {}
     for sf in ROOT.glob(f"*/{SUPPORT_DIR}/setup.json"):  # every part's answers: what you actually print with
         try:
@@ -2327,7 +2328,7 @@ def print_setup(rel: str) -> dict:
                 counts[s[k]] = counts.get(s[k], 0) + 1
     frequent = sorted(counts, key=lambda n: -counts[n])[:6]
     a = part_analysis(rel)
-    return {"ok": True, "filaments": fils, "frequent": frequent, "plates": BED_TYPES, "saved": saved,
+    return {"ok": True, "filaments": fils, "frequent": frequent, "plates": BED_TYPES, "saved": saved, "built": built,
             "summary": a.get("summary"), "error": a.get("error")}
 
 
@@ -2338,7 +2339,16 @@ def save_print_setup(rel: str, body: dict) -> dict:
     keep = {k: str(body.get(k, ""))[:400] for k in ("filament", "interface", "interface_filament", "where", "whole_support", "purpose", "plate", "note")}
     d = p.parent / SUPPORT_DIR
     d.mkdir(exist_ok=True)
-    (d / "setup.json").write_text(json.dumps(keep, indent=1), encoding="utf-8")
+    try:  # which answers each version's project was built with (so Open Print-Ready knows when to rebuild)
+        prev = json.loads((d / "setup.json").read_text(encoding="utf-8"))
+        built = prev.pop("built", None) or {}
+    except (OSError, ValueError, AttributeError):
+        prev, built = {}, {}
+    if body.get("build") == p.name:
+        built[p.name] = keep
+    elif p.name not in built and prev and support_project(p):
+        built[p.name] = prev  # a project made before this was recorded: it was built from the answers saved until now
+    (d / "setup.json").write_text(json.dumps({**keep, "built": built}, indent=1), encoding="utf-8")
     _set_hidden(d)
     return {"ok": True}
 

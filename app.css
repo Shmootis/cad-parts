@@ -381,6 +381,11 @@ button.dangerbtn:hover{background:#d94b4b;border-color:#d94b4b}
 .owbtn svg{color:var(--muted)}
 .owdd .owmenu{left:auto;right:0;top:40px;bottom:auto;min-width:220px;max-height:70vh;overflow:auto}
 .slbtn img{width:16px;height:16px;object-fit:contain}
+.slbtn svg{flex:none;color:var(--muted)}
+/* Open Print-Ready: its own sparkle icon and a green tint, so it doesn't look like Open in Slicer (Bambu logo) */
+.prbtn{border-color:#2f5c3c;background:rgba(63,163,77,.12);color:#cdebd3}
+.prbtn svg{color:#6fd486}
+.prbtn:hover:not(:disabled){border-color:#3f7a50;background:rgba(63,163,77,.2)}
 .slbtn .sspin{width:12px;height:12px;border-radius:50%;border:2px solid #3a4a60;border-top-color:#6aa8f5;animation:spin .9s linear infinite;flex:none}
 .owdd .owmenu .ptitle{padding:7px 10px 4px}
 .owapp{display:flex;align-items:center;gap:10px}
