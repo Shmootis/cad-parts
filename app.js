@@ -609,10 +609,11 @@ const openSupports = (name, file) => post(`/api/open?app=bambu&path=${encodeURIC
 // Open Print-Ready uses the part's Print Setup answers without asking: the project that's already built opens if it
 // was made with exactly those answers, otherwise Claude builds it with them. Only a part that has never been set up
 // gets the form first. The Print Setup button (and ⋯ > Print Setup…) is where the answers are changed.
-const SETUP_KEYS = ['filament', 'interface', 'interface_filament', 'where', 'whole_support', 'plate', 'tower'];
+const SETUP_KEYS = ['filament', 'support', 'interface', 'interface_filament', 'where', 'whole_support', 'plate', 'tower'];
 const setupOf = sv => { // saved answers with the form's defaults filled in
   const a = { interface: 'yes', where: 'aux', plate: 'Textured PEI Plate', ...Object.fromEntries(Object.entries(sv || {}).filter(([, v]) => v)) };
   a.tower = a.tower === 'off' ? 'off' : 'on';
+  a.support = a.support === 'normal' ? 'normal' : 'tree';
   a.whole_support = a.interface_filament && a.whole_support === 'yes' ? 'yes' : 'no';
   return Object.fromEntries(SETUP_KEYS.map(k => [k, a[k] || '']));
 };
@@ -620,14 +621,15 @@ const sameSetup = (a, built) => !!built && SETUP_KEYS.every(k => (setupOf(a)[k] 
 const builtSetup = (r, f) => { // the answers the built project was made with (null: none, not known, or it needs rebuilding)
   if (r.stale) return null;
   const known = r.built || (r.saved && r.saved.filament ? r.saved : null);
-  return f.supports && known ? { ...known, ...(r.built_tower ? { tower: r.built_tower } : {}) } : null;
+  return f.supports && known ? { ...known, ...(r.built_tower ? { tower: r.built_tower } : {}),
+    ...(r.built_support ? { support: r.built_support } : {}) } : null;
 };
 function buildPrintReady(name, f, a, noOverhangs) { // Claude makes the project with these answers; Bambu opens when it's built
   postJSON('/api/printsetup?path=' + encodeURIComponent(name + '/' + f.file), { ...a, build: f.file });
   const sup = noOverhangs ? 'no overhangs need support (skip supports unless you find a reason)'
     : a.interface === 'no' ? 'supports without interface layers'
     : `supports with interface layers in ${a.interface_filament ? a.interface_filament + (a.where === 'aux' ? ' (loaded on the auxiliary nozzle spool)' : ' (loaded in the AMS)') + (a.whole_support === 'yes' ? ' (the whole support in it)' : ' (contact layers only; the rest of the support in the part filament)') : 'the part filament'}`;
-  const lines = [`part filament: ${a.filament}`, sup, `plate: ${a.plate}`, `prime tower: ${a.tower}`];
+  const lines = [`part filament: ${a.filament}`, ...(noOverhangs ? [] : [`support type: ${a.support}`]), sup, `plate: ${a.plate}`, `prime tower: ${a.tower}`];
   const rel = name + '/' + f.file; // Claude builds it in the background: nothing goes in the chat
   prBuilding.add(rel); renderOpenButtons(f);
   postJSON('/api/printready/build?path=' + encodeURIComponent(rel), { message: `Make ${f.file} print-ready.\n[Print setup: ${lines.join('; ')}]` })
@@ -654,7 +656,7 @@ async function planSupports() {
   const r = await (await fetch('/api/printsetup?path=' + encodeURIComponent(name + '/' + f.file))).json().catch(() => ({ ok: false }));
   if (!r.ok) { toast("Couldn't read the part: " + (r.error || 'failed')); return; }
   if (!(r.saved && r.saved.filament)) { printSetup(name, f, 'open', r); return; } // never set up: ask once
-  const a = setupOf(r.saved);
+  const a = setupOf({ support: r.built_support, ...r.saved }); // set up before the choice: what the project has
   if (sameSetup(a, builtSetup(r, f))) { openSupports(name, f.file); return; }
   if (busy.has(chatKey(name))) { toast('Claude is still working on this part'); return; }
   if (prBuilding.has(name + '/' + f.file)) return;
@@ -719,13 +721,14 @@ async function printSetup(name, f, mode = 'open', pre = null) {
   radio('psIf', sv.interface || 'yes'); radio('psAll', sv.whole_support === 'yes' ? 'yes' : 'no');
   radio('psWhere', sv.where || 'aux');
   radio('psTower', sv.tower === 'off' ? 'off' : 'on'); // per print: On unless this part was set to Off
+  radio('psStyle', (sv.support || r.built_support) === 'normal' ? 'normal' : 'tree');
   $('psSup').hidden = !!(r.summary && !r.summary.spots); // nothing overhangs: no support questions
   const gather = () => {
     const ifFil = $('psIfFil').dataset.value;
     return { filament: $('psFil').dataset.value, interface: radioVal('psIf') || 'yes', interface_filament: ifFil,
       where: radioVal('psWhere') || 'aux', whole_support: ifFil && radioVal('psAll') === 'yes' ? 'yes' : 'no',
       plate: $('psPlate').value,
-      tower: radioVal('psTower') || 'on' };
+      tower: radioVal('psTower') || 'on', support: radioVal('psStyle') || 'tree' };
   };
   // the answers this version's project was built with (older projects: the saved answers, and the project's real tower)
   const builtWith = builtSetup(r, f);
@@ -825,7 +828,7 @@ const plateForm = () => ({
     purpose: '', note: '' })),
   setup: { filament: $('plFil').dataset.value || '', interface: radioVal('plIf') || 'yes', interface_filament: $('plIfFil').dataset.value || '',
     where: radioVal('plWhere') || 'aux', whole_support: $('plIfFil').dataset.value && radioVal('plAll') === 'yes' ? 'yes' : 'no',
-    plate: $('plPlate').value, tower: radioVal('plTower') || 'on' } });
+    plate: $('plPlate').value, tower: radioVal('plTower') || 'on', support: radioVal('plStyle') || 'tree' } });
 function plateRows() {
   const items = plate.items;
   $('plItems').innerHTML = items.length ? items.map(it => `<div class="plrow${it.exists ? '' : ' missing'}" data-rel="${esc(it.rel)}">
@@ -868,7 +871,7 @@ async function openPlate() {
   filPicker('plIfFil', r.filaments, r.frequent, sv.interface_filament || '', true);
   $('plPlate').innerHTML = r.plates.map(n => `<option${n === (sv.plate || r.plates[0]) ? ' selected' : ''}>${esc(n)}</option>`).join('');
   radio('plIf', sv.interface || 'yes'); radio('plAll', sv.whole_support === 'yes' ? 'yes' : 'no'); radio('plWhere', sv.where || 'aux');
-  radio('plTower', sv.tower === 'off' ? 'off' : 'on');
+  radio('plTower', sv.tower === 'off' ? 'off' : 'on'); radio('plStyle', sv.support === 'normal' ? 'normal' : 'tree');
   $('plFil').onchange = $('plIfFil').onchange = plateChanged;
   $('plForm').oninput = $('plForm').onchange = e => { if (e.target.closest('.fpick')) return; plateChanged(); };
   const ifOn = radioVal('plIf') === 'yes'; $('plIfBox').hidden = !ifOn; $('plIfMore').hidden = !ifOn || !$('plIfFil').dataset.value;

@@ -31,7 +31,7 @@ Run from the parts folder on the warm worker (numpy comes with build123d):
          "why": "..."}
       The parts are laid out on the plate (copies included); it stops if they don't fit.
 
-  build ... --tower auto|on|off
+  build ... --tower auto|on|off --support tree|normal
       The prime tower is decided here, not in the plan: the tool works out which layers switch to filament 2
       (interface or support in the second filament), how high the switches go and how much plastic each choice
       wastes, then sets enable_prime_tower, prime_tower_width, flush_into_infill / flush_into_support and the
@@ -482,13 +482,39 @@ def _report(args: list[str]) -> dict:
     return a
 
 
+BUILD_REV = 3  # 2: tower at Bambu's real size; 3: and no gyroid. The dashboard rebuilds projects below this
+HEAVY_INFILL = {"gyroid": "cubic"}  # Bambu's preview lags badly with gyroid (measured 2026-12-02: a 160 mm rack sliced
+# to 450k moves with gyroid, 162k with cubic, same weight and time); cubic is as strong in every direction
+
+
+def _light_infill(st: dict) -> None:
+    """Swap infill patterns that make Bambu Studio's preview lag for a light one that's just as strong."""
+    for k in ("sparse_infill_pattern",):
+        if str(st.get(k, "")).lower() in HEAVY_INFILL:
+            st[k] = HEAVY_INFILL[str(st[k]).lower()]
+
+
+def _force_style(st: dict, style: str) -> None:
+    """support_type set to tree / normal, keeping (auto) or (manual) as planned; a part without supports stays so."""
+    cur = str(st.get("support_type") or "")
+    if cur or str(st.get("enable_support", "0")) == "1":
+        st["support_type"] = f"{style}({'auto' if cur.endswith('(auto)') else 'manual'})"
+
+
 def cmd_build(args: list[str]) -> None:
     if not args:
         raise SystemExit(__doc__)
     plan_path = Path(args[0])
     mode = args[args.index("--tower") + 1] if "--tower" in args and args.index("--tower") + 1 < len(args) else "auto"
     mode = mode if mode in ("auto", "on", "off") else "auto"
+    style = args[args.index("--support") + 1] if "--support" in args and args.index("--support") + 1 < len(args) else ""
     plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    for st in [plan.get("settings") or {}] + [o.get("settings") or {} for o in plan.get("objects") or []]:
+        _light_infill(st)
+    if style in ("tree", "normal"):  # the Print Setup form's choice wins over the plan (painted or auto stays as planned)
+        _force_style(plan.get("settings") or {}, style)
+        for o in plan.get("objects") or []:
+            _force_style(o.get("settings") or {}, style)
     if plan.get("objects"):
         return build_plate(plan_path, plan, mode)
     stl = Path(plan["stl"])
@@ -535,10 +561,11 @@ def cmd_build(args: list[str]) -> None:
     write_3mf(out, stl.stem, [{"name": stl.stem, "verts": a["verts"], "faces": a["faces"], "paint": paint, "settings": obj}],
               proj, machine, plan.get("why", ""))
     note = bambu_resave(out, need_paint=bool(paint))
-    # planner 2 marks a full print-ready plan (the dashboard redoes older, supports-only ones); tower_fit 2 says the
-    # tower was placed at Bambu's real size (projects before it could leave it off the plate: the dashboard redoes them)
-    if plan.get("planner") != 2 or plan.get("tower_fit") != 2:
-        plan["planner"], plan["tower_fit"] = 2, 2
+    # planner 2 marks a full print-ready plan (the dashboard redoes older, supports-only ones); build_rev 3 says the
+    # tower was placed at Bambu's real size and the infill is preview-light (the dashboard redoes older projects once)
+    if plan.get("planner") != 2 or plan.get("build_rev") != BUILD_REV:
+        plan["planner"], plan["build_rev"] = 2, BUILD_REV
+        plan.pop("tower_fit", None)
         plan_path.write_text(json.dumps(plan, indent=2), encoding="utf-8")
     if not note:  # Bambu re-saved it: every setting it doesn't know or rejects is missing or changed now
         kept = json.loads(zipfile.ZipFile(out).read("Metadata/project_settings.config"))
@@ -652,8 +679,9 @@ def build_plate(plan_path: Path, plan: dict, mode: str = "auto") -> None:
     out = plan_path.with_suffix(".3mf")
     write_3mf(out, plan.get("name") or "plate", objects, proj, machine, plan.get("why", ""))
     note = bambu_resave(out, need_paint=any(o["paint"] for o in objects))
-    if plan.get("planner") != 2 or plan.get("tower_fit") != 2:
-        plan["planner"], plan["tower_fit"] = 2, 2
+    if plan.get("planner") != 2 or plan.get("build_rev") != BUILD_REV:
+        plan["planner"], plan["build_rev"] = 2, BUILD_REV
+        plan.pop("tower_fit", None)
         plan_path.write_text(json.dumps(plan, indent=2), encoding="utf-8")
     if not note:  # Bambu re-saved it: check it kept the plate-wide settings and every part's own ones
         with zipfile.ZipFile(out) as z:

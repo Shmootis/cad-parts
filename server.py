@@ -795,6 +795,9 @@ def read_key() -> str:
 
 
 SKIP_DIRS = {"ready-to-print", "_sync", "_app", "_to-review"}
+# reference folders kept beside the parts (research notes, reports): not parts, so not listed or tidied, but they
+# still go in exports and stay in the folder
+NOT_PARTS = {"research_notes", "reports"}
 VERSION_RE = re.compile(r"^(?P<series>.+?)_v(?P<n>\d+)(?:_(?P<desc>.*))?$")
 MODEL_EXT = {".stl", ".3mf"}
 
@@ -885,7 +888,7 @@ def scan() -> dict:
     # Files and folders can vanish mid-scan (Claude saving, OneDrive syncing, a delete): skip them.
     for d in dirs:
         try:
-            if not d.is_dir() or d.name.startswith(".") or d.name in SKIP_DIRS:
+            if not d.is_dir() or d.name.startswith(".") or d.name in SKIP_DIRS or d.name in NOT_PARTS:
                 continue
             files = list(d.iterdir())
             d_mtime = d.stat().st_mtime
@@ -1134,7 +1137,7 @@ def housekeeping() -> list[str]:
         return []
     for d in ROOT.iterdir():
         try:
-            if not d.is_dir() or d.name.startswith(".") or d.name in SKIP_DIRS:
+            if not d.is_dir() or d.name.startswith(".") or d.name in SKIP_DIRS or d.name in NOT_PARTS:
                 continue
             files = [f for f in d.iterdir() if f.is_file()]
         except OSError:  # vanished while we looked
@@ -1638,7 +1641,8 @@ def save_profiles(d: dict) -> None:
 
 def count_parts(folder: Path) -> int:
     try:
-        return sum(1 for d in folder.iterdir() if d.is_dir() and not d.name.startswith((".", "_")) and d.name not in SKIP_DIRS)
+        return sum(1 for d in folder.iterdir() if d.is_dir() and not d.name.startswith((".", "_")) and d.name not in SKIP_DIRS
+                   and d.name not in NOT_PARTS)
     except OSError:
         return 0
 
@@ -2332,7 +2336,7 @@ def frequent_filaments() -> list[str]:
 # .plates/plate.json is Claude's plan, .plates/plate.3mf the project (supports.py build, "objects" plan).
 PLATE_DIR = ".plates"
 PLATE_KEY = ".plate"  # its Claude run counts as one of the chats (MAX_CHATS) and can be stopped
-PLATE_SETUP_KEYS = ("filament", "interface", "interface_filament", "where", "whole_support", "plate", "note", "tower")
+PLATE_SETUP_KEYS = ("filament", "interface", "interface_filament", "where", "whole_support", "plate", "note", "tower", "support")
 PURPOSES = ("", "strength", "looks", "fit", "speed")
 
 
@@ -2379,7 +2383,7 @@ def plate_info() -> dict:
     snap = {"items": t["items"], "setup": t["setup"]}
     fresh = bool(t["built"] == snap and proj.is_file()
                  and all(i["exists"] and i["mtime"] <= proj.stat().st_mtime + 1 for i in items)
-                 and (t["setup"].get("tower") == "off" or _tower_fit(proj)))  # older plates: tower sized too small
+                 and _build_current(proj))  # older plates: tower sized too small, or gyroid infill
     return {"ok": True, "items": items, "setup": t["setup"], "project": proj.is_file(), "current": fresh,
             "filaments": bambu_filaments(), "frequent": frequent_filaments(), "plates": BED_TYPES,
             "job": _jobs.get("plate") or {}}
@@ -2455,12 +2459,14 @@ def plate_brief(t: dict) -> str:
             "the whole plate and go in the plan's top-level \"settings\" (filaments, nozzle mapping, temperatures, fan and "
             "cooling, the bed, and the process preset / layer height: pick one that suits the most demanding "
             "part); each part's own choices (supports: enable_support, support_type and its gaps, painted enforce/block "
-            "regions; walls, top/bottom shells, infill, brim, seam) go in that part's object \"settings\". Decide each part "
+            "regions; walls, top/bottom shells, infill (never gyroid: Bambu's preview lags with it; cubic for strength), brim, seam) go in that part's object \"settings\". Decide each part "
             "separately from its own analysis and purpose: a part that needs no support gets enable_support \"0\". The tool "
             "lays the parts out on the plate (copies included). If it says they don't fit, don't drop or shrink parts: say "
             "which part doesn't fit. Look up stock values with "
             f"`{FAST_RUN} {SUPPORTS_PY} settings <words>`. Write the plan to {plan}, then run exactly: "
-            f"{FAST_RUN} {SUPPORTS_PY} build {plan} --tower {'off' if st.get('tower') == 'off' else 'on'} . If it reports a "
+            f"{FAST_RUN} {SUPPORTS_PY} build {plan} --tower {'off' if st.get('tower') == 'off' else 'on'} --support "
+            f"{'normal' if st.get('support') == 'normal' else 'tree'} (it makes every part's supports "
+            f"{'normal' if st.get('support') == 'normal' else 'tree'}, as the form says; plan regions for that). If it reports a "
             "setting Bambu rejected, fix it and build again.]\n"
             "[Reply in a few short lines: the plate-wide choices, then one line per part (supports or none, and the main "
             "other changes, with a few words of reason), then the build's \"Prime tower:\" line in plain words. Bambu "
@@ -2553,6 +2559,7 @@ def print_setup(rel: str) -> dict:
     built = (saved.pop("built", None) or {}).get(p.name) if isinstance(saved, dict) else None
     frequent = frequent_filaments()
     built_tower = None  # what the project that's already built really has (older ones predate the Prime tower choice)
+    built_support = None  # and its support type (older ones predate the Tree / Normal choice)
     stale = False  # the project needs rebuilding whatever the answers (its tower is where a nozzle it uses can't reach)
     sp = support_project(p)
     if sp:
@@ -2560,13 +2567,14 @@ def print_setup(rel: str) -> dict:
             with zipfile.ZipFile(sp) as z:
                 ps = json.loads(z.read("Metadata/project_settings.config"))
             built_tower = "on" if str(ps.get("enable_prime_tower")) == "1" else "off"
-            stale = tower_unreachable(ps) or (built_tower == "on" and not _tower_fit(sp))
+            built_support = "normal" if str(ps.get("support_type", "")).startswith("normal") else "tree"
+            stale = tower_unreachable(ps) or not _build_current(sp)
         except (OSError, KeyError, ValueError, zipfile.BadZipFile):
             pass
     if stale:
-        built, built_tower = None, None
+        built, built_tower, built_support = None, None, None
     a = part_analysis(rel)
-    return {"ok": True, "filaments": fils, "frequent": frequent, "plates": BED_TYPES, "saved": saved, "built": built, "built_tower": built_tower, "stale": stale,
+    return {"ok": True, "filaments": fils, "frequent": frequent, "plates": BED_TYPES, "saved": saved, "built": built, "built_tower": built_tower, "built_support": built_support, "stale": stale,
             "summary": a.get("summary"), "error": a.get("error")}
 
 
@@ -2593,11 +2601,14 @@ def tower_unreachable(ps: dict) -> bool:
     return False
 
 
-def _tower_fit(sp: Path) -> bool:
-    """The project's plan says its tower was placed at Bambu's real size (supports.py "tower_fit"). Projects built
-    before 0.1.35 sized it too small, so a tower in the back corner could run off the plate."""
+BUILD_REV = 3  # supports.py BUILD_REV: projects below it are rebuilt once on Open Print-Ready
+
+
+def _build_current(sp: Path) -> bool:
+    """The project's plan was built by the current supports.py ("build_rev"). Older ones could put the prime tower
+    off the plate (before 0.1.35) or use gyroid infill, which makes Bambu Studio's preview lag (before 0.1.36)."""
     try:
-        return json.loads(sp.with_suffix(".json").read_text(encoding="utf-8")).get("tower_fit") == 2
+        return json.loads(sp.with_suffix(".json").read_text(encoding="utf-8")).get("build_rev", 0) >= BUILD_REV
     except (OSError, ValueError, AttributeError):
         return False
 
@@ -2606,7 +2617,8 @@ def save_print_setup(rel: str, body: dict) -> dict:
     p = safe_path(rel)
     if not p or not p.is_file():
         return {"ok": False, "error": "not a model in your parts folder"}
-    keep = {k: str(body.get(k, ""))[:400] for k in ("filament", "interface", "interface_filament", "where", "whole_support", "purpose", "plate", "note", "tower")}
+    keep = {k: str(body.get(k, ""))[:400] for k in ("filament", "interface", "interface_filament", "where", "whole_support", "purpose", "plate", "note", "tower",
+                                                     "support")}
     d = p.parent / SUPPORT_DIR
     d.mkdir(exist_ok=True)
     try:  # which answers each version's project was built with (so Open Print-Ready knows when to rebuild)
@@ -2628,6 +2640,12 @@ def _tower_mode(message: str) -> str:
     request), the build decides from its switch analysis."""
     m = re.search(r"prime tower: (auto|on|off)\b", message)
     return m.group(1) if m else "auto"
+
+
+def _support_style(message: str) -> str:
+    """The Print Setup form's Supports choice ("support type: tree" in its message); "" = not chosen (the plan decides)."""
+    m = re.search(r"support type: (tree|normal)\b", message)
+    return m.group(1) if m else ""
 
 
 def support_brief(origin: str, message: str) -> str:
@@ -2660,11 +2678,14 @@ def support_brief(origin: str, message: str) -> str:
             f"this chat (the notes, the rules and the planner may have changed since). If notes.md says a filament is on "
             f"the auxiliary nozzle, map it there.]\n"
             f"[Next: {ask}Otherwise look up stock values with the `settings` "
-            f"command; tune supports, bridges, overhangs, layers, strength, cooling and adhesion. Every Bambu setting works now: "
+            f"command; tune supports, bridges, overhangs, layers, strength, cooling and adhesion (never gyroid infill: Bambu's preview lags with it; cubic for strength). Every Bambu setting works now: "
             f"anything earlier in this chat about a setting failing or having to be set by hand is out of date, so put it in "
             f"the plan; the user must not have to change anything. In your reply, the button is \"Open Print-Ready\" (never "
             f"\"Open in Slicer\") and Bambu Studio opens by itself. Write the plan to {plan}, then run exactly: "
-            f"{FAST_RUN} {SUPPORTS_PY} build {plan} --tower {_tower_mode(message)} ]\n[Plan format: " + json.dumps({
+            f"{FAST_RUN} {SUPPORTS_PY} build {plan} --tower {_tower_mode(message)}"
+            + (f" --support {_support_style(message)} (it makes the supports {_support_style(message)}, as the form says: "
+               "plan the regions for that)" if _support_style(message) else "")
+            + " ]\n[Plan format: " + json.dumps({
                 "stl": rel, "angle": 45, "filament": "Bambu PETG HF @BBL X2D 0.4 nozzle",
                 "process": "0.20mm Standard @BBL X2D", "support_filament": "(optional) Bambu PLA Basic @BBL X2D 0.4 nozzle", "settings": {"enable_support": "1", "support_type": "tree(manual)",
                 "thick_bridges": "1", "overhang_fan_speed": "100", "curr_bed_type": "Textured PEI Plate"},

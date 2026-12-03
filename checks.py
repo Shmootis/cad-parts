@@ -42,6 +42,8 @@ def main() -> int:
         for f in files:
             (root / part / f).write_bytes(STL)
     (root / server.META).mkdir()
+    (root / "research_notes" / "topic").mkdir(parents=True)  # reference notes beside the parts
+    (root / "research_notes" / "topic" / "notes.md").write_text("x")
     server.APP_DATA = tmp / "appdata"
     server.PROFILES_FILE = server.APP_DATA / "profiles.json"
     server.KEY_FILE = tmp / "local" / "server.key"  # never the real launch key
@@ -78,6 +80,8 @@ def main() -> int:
         code, page = call("GET", "/", token=False)
         check(code == 403 and server.TOKEN.encode() not in page, "page without the launch key is refused")
         check(call("GET", "/?k=wrong", token=False)[0] == 403, "page with a wrong launch key is refused")
+        check("research_notes" not in parts() and (root / "research_notes" / "topic" / "notes.md").is_file(),
+              "research notes beside the parts aren't listed as a part, and stay where they are")
         req = urllib.request.Request(base + "/?k=" + urllib.request.quote(server.KEY))
         with urllib.request.urlopen(req, timeout=30) as r:
             page, set_cookie = r.read(), r.headers.get("Set-Cookie", "")
@@ -320,6 +324,10 @@ def main() -> int:
         # --- the Print Setup form's prime tower choice reaches the build (On / Off; no form: the analysis decides)
         check(server._tower_mode("Make x.stl print-ready.\n[Print setup: plate: P; prime tower: off]") == "off"
               and server._tower_mode("Make x.stl print-ready.") == "auto", "the form's Prime tower choice reaches the build")
+        check(server._support_style("Make x.stl print-ready.\n[Print setup: part filament: F; support type: normal; plate: P]") == "normal"
+              and server._support_style("Make x.stl print-ready.") == ""
+              and "--support normal" in server.plate_brief({"items": [], "setup": {"support": "normal"}}),
+              "the form's Tree / Normal choice reaches the build")
         x2d = {"enable_prime_tower": "1", "filament_map": ["1", "2"], "prime_tower_width": "15",
                "extruder_printable_area": ["0x0,256x0,256x256,0x256", "20.5x0,256x0,256x256,20.5x256"]}
         check(server.tower_unreachable({**x2d, "wipe_tower_x": ["15"], "wipe_tower_y": ["220"]})
@@ -332,10 +340,15 @@ def main() -> int:
         import ast
         import math
         src = (Path(__file__).resolve().parent / "supports.py").read_text(encoding="utf-8")
-        want = {"_first", "_num", "tower_footprint", "place_tower"}
+        want = {"_first", "_num", "tower_footprint", "place_tower", "_light_infill", "HEAVY_INFILL", "BUILD_REV"}
         ns = {"math": math}
-        exec(compile(ast.Module([n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name in want],
-                                []), "supports.py", "exec"), ns)
+        named = lambda n: (n.name if isinstance(n, ast.FunctionDef) else
+                           n.targets[0].id if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name) else "")
+        exec(compile(ast.Module([n for n in ast.parse(src).body if named(n) in want], []), "supports.py", "exec"), ns)
+        light = {"sparse_infill_pattern": "gyroid"}
+        ns["_light_infill"](light)
+        check(light["sparse_infill_pattern"] == "cubic" and ns["BUILD_REV"] == server.BUILD_REV,
+              "builds swap gyroid (Bambu's preview lags with it) for cubic, and older projects get rebuilt")
         st = {"layer_height": "0.16", "filament_prime_volume": ["45", "45"], "prime_volume_mode": "Default",
               "nozzle_diameter": ["0.4", "0.4"], "filament_change_length": ["10", "10"], "filament_diameter": ["1.75", "1.75"],
               "prime_tower_infill_gap": "150%", "prime_tower_rib_wall": "1", "prime_tower_rib_width": "8",
