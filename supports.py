@@ -516,6 +516,14 @@ def cmd_build(args: list[str]) -> None:
     ref = reference(plan.get("printer") or DEFAULTS["printer"], proc_name, fils)
     tower, tower_note = plan_tower([(a, plan, {**(ref or {}), **settings})], fils, settings,
                                    _layer_height(settings, ref, proc_name), mode)
+    machine0 = _profile("machine", plan.get("printer") or DEFAULTS["printer"])
+    full = plate_area(machine0)
+    size = a["verts"].max(axis=0) - a["verts"].min(axis=0)
+    px, py = (full[0] + full[2] - size[0]) / 2, (full[1] + full[3] - size[1]) / 2  # write_3mf centres the part
+    box, two = reach_box(machine0, ref, {**settings, **tower})
+    spot, spot_note = tower_spot(tower, box, two, [(px, py, px + size[0], py + size[1])])
+    tower.update(spot)
+    tower_note += spot_note
     settings.update(tower)
     proj, machine = project_settings(plan.get("printer") or DEFAULTS["printer"], proc_name, fils, settings)
     out = plan_path.with_suffix(".3mf")
@@ -582,6 +590,24 @@ def build_plate(plan_path: Path, plan: dict, mode: str = "auto") -> None:
         o["settings"] = own
         pre.append((analyse(Path(o["stl"]), float(o.get("angle", plan.get("angle", 45)))), o, {**(ref or {}), **settings, **own}))
     tower, tower_note = plan_tower(pre, fils, settings, lh, mode)
+    machine0 = _profile("machine", printer)
+    box, two = reach_box(machine0, ref, settings)
+    lay_box = box if two else plate_area(machine0)
+    sizes0 = []
+    for a0, o0, _ in pre:
+        sz = a0["verts"].max(axis=0) - a0["verts"].min(axis=0)
+        sizes0 += [(float(sz[0]), float(sz[1]))] * max(1, min(20, int(o0.get("copies", 1))))
+    if tower.get("enable_prime_tower") == "1":  # keep a strip at the back free for the tower
+        keep = float(tower.get("prime_tower_width", 15)) + 6 + 18
+        spots0 = arrange(sizes0, (lay_box[0], lay_box[1], lay_box[2], lay_box[3] - keep))
+        if isinstance(spots0, int):  # too tight with the strip: use the whole area, the tower finds a corner
+            spots0 = arrange(sizes0, lay_box)
+    else:
+        spots0 = arrange(sizes0, lay_box)
+    if not isinstance(spots0, int):
+        spot, spot_note = tower_spot(tower, box, two, [(x, y, x + w, y + d) for (x, y), (w, d) in zip(spots0, sizes0)])
+        tower.update(spot)
+        tower_note += spot_note
     settings.update(tower)
     proj, machine = project_settings(printer, process, fils, settings)
     objects, sizes, owners, lines = [], [], [], []
@@ -610,7 +636,7 @@ def build_plate(plan_path: Path, plan: dict, mode: str = "auto") -> None:
             owners.append(n)
         lines.append(f"{label} x{copies}: {len(o.get('enforce', []))} support / {len(o.get('block', []))} blocked region(s), "
                      f"own settings {json.dumps(own)}")
-    spots = arrange(sizes, plate_area(machine))
+    spots = spots0  # laid out above, where the nozzles reach and clear of the tower
     if isinstance(spots, int):
         o = objects[owners[spots]]
         raise SystemExit(f"Not everything fits on one plate: {o['name']} (and anything after it) has no room. "
@@ -690,6 +716,54 @@ def switch_layers(a: dict, plan_obj: dict, s: dict, lh: float) -> set[int]:
     return out
 
 
+def reach_box(machine: dict, ref: dict | None, settings: dict) -> tuple[tuple[float, float, float, float], bool]:
+    """Where the nozzles the print uses can all reach, and whether it uses two nozzles. On the X2D the second
+    nozzle can't reach the left strip of the plate (extruder_printable_area), so a tower or a part that uses it
+    has to stay out of there."""
+    full = plate_area(machine)
+    fmap = settings.get("filament_map") or []
+    two = isinstance(fmap, list) and len(fmap) > 1 and str(fmap[1]) != str(fmap[0])
+    areas = (ref or {}).get("extruder_printable_area") or machine.get("extruder_printable_area") or []
+    if not two or not isinstance(areas, list) or len(areas) < 2:
+        return full, two
+    x0, y0, x1, y1 = full
+    for a in areas[:2]:
+        pts = [list(map(float, q.split("x"))) for q in str(a).split(",") if "x" in q]
+        if pts:
+            x0, y0 = max(x0, min(q[0] for q in pts)), max(y0, min(q[1] for q in pts))
+            x1, y1 = min(x1, max(q[0] for q in pts)), min(y1, max(q[1] for q in pts))
+    return (x0, y0, x1, y1), two
+
+
+def place_tower(box: tuple[float, float, float, float], w: float, taken: list[tuple[float, float, float, float]],
+                margin: float = 8.0) -> tuple[float, float] | None:
+    """The tower's lower-left corner (wipe_tower_x / _y): the first corner of the reachable area (back right, back
+    left, front right, front left, back middle) where it doesn't touch a part. Depth is estimated as its width,
+    plus its brim, and at least 40 mm deep (Bambu grows it with the purge volume)."""
+    x0, y0, x1, y1 = box
+    tw, td = w + 6, max(w + 6, 40.0)
+    cands = [(x1 - tw - margin, y1 - td - margin), (x0 + margin, y1 - td - margin), (x1 - tw - margin, y0 + margin),
+             (x0 + margin, y0 + margin), ((x0 + x1 - tw) / 2, y1 - td - margin)]
+    clear = lambda a, b: a[2] + 5 <= b[0] or b[2] + 5 <= a[0] or a[3] + 5 <= b[1] or b[3] + 5 <= a[1]
+    for cx, cy in cands:
+        rect = (cx, cy, cx + tw, cy + td)
+        if cx >= x0 and cy >= y0 and all(clear(rect, t) for t in taken):
+            return round(cx + 3, 1), round(cy + 3, 1)
+    return None
+
+
+def tower_spot(tower: dict, box: tuple[float, float, float, float], two: bool,
+               taken: list[tuple[float, float, float, float]]) -> tuple[dict, str]:
+    """wipe_tower_x / _y for a tower that's on, and a few words for the report."""
+    if tower.get("enable_prime_tower") != "1":
+        return {}, ""
+    spot = place_tower(box, float(tower.get("prime_tower_width", 15)), taken)
+    if not spot:
+        return {}, " No free corner for the tower: check where Bambu puts it."
+    where = " where both nozzles reach" if two else ""
+    return {"wipe_tower_x": [f"{spot[0]:g}"], "wipe_tower_y": [f"{spot[1]:g}"]}, f" It sits at x {spot[0]:g}, y {spot[1]:g}{where}."
+
+
 def plan_tower(parts: list[tuple[dict, dict, dict]], fils: list[str], settings: dict, lh: float, mode: str) -> tuple[dict, str]:
     """parts: (analysis, plan object, settings that apply to it). Returns the tower settings and one report line."""
     layers: set[int] = set()
@@ -725,13 +799,13 @@ def plan_tower(parts: list[tuple[dict, dict, dict]], fils: list[str], settings: 
     where = "the auxiliary nozzle" if two_nozzles else "an AMS swap on the main nozzle"
     head = (f"Prime tower: {n} layer(s) switch to filament 2 ({where}), from {lo:.1f} to {hi:.1f} mm, about {switches} switches. ")
     if use:
-        why = ("Settings say always use one" if mode == "on" else "enough switches that a tower keeps each one clean"
+        why = ("Prime tower set to On" if mode == "on" else "enough switches that a tower keeps each one clean"
                if many else "it wastes no more than priming down the chute, and every switch stays clean")
         out = {"enable_prime_tower": "1", "prime_tower_width": str(w), "flush_into_infill": "1", "flush_into_support": "1"}
         return out, (head + f"Tower ON ({why}): {w} mm wide (sized for {hi:.0f} mm of height and a {prime:.0f} mm3 prime), "
                      f"purges go into infill and support where they can. About {tower_g:.1f} g of waste "
                      f"(no tower would be about {none_g:.1f} g, with more risk of a blob at each switch).")
-    why = "Settings say never" if mode == "off" else "too few switches to be worth a tower"
+    why = "Prime tower set to Off" if mode == "off" else "too few switches to be worth a tower"
     nc = ["60", str(int(prime_nc))] if len(fils) == 2 else ["60"] + [str(int(prime_nc))] * (len(fils) - 1)
     out = {"enable_prime_tower": "0", "flush_into_support": "1", "filament_prime_volume_nc": nc}
     return out, (head + f"Tower OFF ({why}): the switching nozzle primes {prime_nc:.0f} mm3 down the chute instead and "
