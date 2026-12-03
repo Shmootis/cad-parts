@@ -2334,7 +2334,7 @@ def frequent_filaments() -> list[str]:
 # .plates/plate.json is Claude's plan, .plates/plate.3mf the project (supports.py build, "objects" plan).
 PLATE_DIR = ".plates"
 PLATE_KEY = ".plate"  # its Claude run counts as one of the chats (MAX_CHATS) and can be stopped
-PLATE_SETUP_KEYS = ("filament", "interface", "interface_filament", "where", "whole_support", "plate", "note")
+PLATE_SETUP_KEYS = ("filament", "interface", "interface_filament", "where", "whole_support", "plate", "note", "tower")
 PURPOSES = ("", "strength", "looks", "fit", "speed")
 
 
@@ -2460,7 +2460,7 @@ def plate_brief(t: dict) -> str:
             "lays the parts out on the plate (copies included). If it says they don't fit, don't drop or shrink parts: say "
             "which part doesn't fit. Look up stock values with "
             f"`{FAST_RUN} {SUPPORTS_PY} settings <words>`. Write the plan to {plan}, then run exactly: "
-            f"{FAST_RUN} {SUPPORTS_PY} build {plan} --tower {load_state()['settings']['prime_tower']} . If it reports a "
+            f"{FAST_RUN} {SUPPORTS_PY} build {plan} --tower {st.get('tower') if st.get('tower') in ('auto', 'on', 'off') else load_state()['settings']['prime_tower']} . If it reports a "
             "setting Bambu rejected, fix it and build again.]\n"
             "[Reply in a few short lines: the plate-wide choices, then one line per part (supports or none, and the main "
             "other changes, with a few words of reason), then the build's \"Prime tower:\" line in plain words. Bambu "
@@ -2561,7 +2561,7 @@ def save_print_setup(rel: str, body: dict) -> dict:
     p = safe_path(rel)
     if not p or not p.is_file():
         return {"ok": False, "error": "not a model in your parts folder"}
-    keep = {k: str(body.get(k, ""))[:400] for k in ("filament", "interface", "interface_filament", "where", "whole_support", "purpose", "plate", "note")}
+    keep = {k: str(body.get(k, ""))[:400] for k in ("filament", "interface", "interface_filament", "where", "whole_support", "purpose", "plate", "note", "tower")}
     d = p.parent / SUPPORT_DIR
     d.mkdir(exist_ok=True)
     try:  # which answers each version's project was built with (so Open Print-Ready knows when to rebuild)
@@ -2576,6 +2576,12 @@ def save_print_setup(rel: str, body: dict) -> dict:
     (d / "setup.json").write_text(json.dumps({**keep, "built": built}, indent=1), encoding="utf-8")
     _set_hidden(d)
     return {"ok": True}
+
+
+def _tower_mode(message: str) -> str:
+    """The Print Setup form's Prime Tower choice ("prime tower: on" in its message), else Settings > Prime Tower."""
+    m = re.search(r"prime tower: (auto|on|off)\b", message)
+    return m.group(1) if m else load_state()["settings"]["prime_tower"]
 
 
 def support_brief(origin: str, message: str) -> str:
@@ -2610,7 +2616,7 @@ def support_brief(origin: str, message: str) -> str:
             f"anything earlier in this chat about a setting failing or having to be set by hand is out of date, so put it in "
             f"the plan; the user must not have to change anything. In your reply, the button is \"Open Print-Ready\" (never "
             f"\"Open in Slicer\") and Bambu Studio opens by itself. Write the plan to {plan}, then run exactly: "
-            f"{FAST_RUN} {SUPPORTS_PY} build {plan} --tower {load_state()['settings']['prime_tower']} ]\n[Plan format: " + json.dumps({
+            f"{FAST_RUN} {SUPPORTS_PY} build {plan} --tower {_tower_mode(message)} ]\n[Plan format: " + json.dumps({
                 "stl": rel, "angle": 45, "filament": "Bambu PETG HF @BBL X2D 0.4 nozzle",
                 "process": "0.20mm Standard @BBL X2D", "support_filament": "(optional) Bambu PLA Basic @BBL X2D 0.4 nozzle", "settings": {"enable_support": "1", "support_type": "tree(manual)",
                 "thick_bridges": "1", "overhang_fan_speed": "100", "curr_bed_type": "Textured PEI Plate"},
