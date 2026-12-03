@@ -52,6 +52,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
+import math
 import os
 import shutil
 import struct
@@ -521,7 +522,8 @@ def cmd_build(args: list[str]) -> None:
     size = a["verts"].max(axis=0) - a["verts"].min(axis=0)
     px, py = (full[0] + full[2] - size[0]) / 2, (full[1] + full[3] - size[1]) / 2  # write_3mf centres the part
     box, two = reach_box(machine0, ref, {**settings, **tower})
-    spot, spot_note = tower_spot(tower, box, two, [(px, py, px + size[0], py + size[1])])
+    fp = tower_footprint({**(ref or {}), **settings, **tower}, _layer_height(settings, ref, proc_name), float(size[2]), len(fils))
+    spot, spot_note = tower_spot(tower, box, two, [(px, py, px + size[0], py + size[1])], fp)
     tower.update(spot)
     tower_note += spot_note
     settings.update(tower)
@@ -533,8 +535,10 @@ def cmd_build(args: list[str]) -> None:
     write_3mf(out, stl.stem, [{"name": stl.stem, "verts": a["verts"], "faces": a["faces"], "paint": paint, "settings": obj}],
               proj, machine, plan.get("why", ""))
     note = bambu_resave(out, need_paint=bool(paint))
-    if plan.get("planner") != 2:  # marks a full print-ready plan (the dashboard redoes older, supports-only ones)
-        plan["planner"] = 2
+    # planner 2 marks a full print-ready plan (the dashboard redoes older, supports-only ones); tower_fit 2 says the
+    # tower was placed at Bambu's real size (projects before it could leave it off the plate: the dashboard redoes them)
+    if plan.get("planner") != 2 or plan.get("tower_fit") != 2:
+        plan["planner"], plan["tower_fit"] = 2, 2
         plan_path.write_text(json.dumps(plan, indent=2), encoding="utf-8")
     if not note:  # Bambu re-saved it: every setting it doesn't know or rejects is missing or changed now
         kept = json.loads(zipfile.ZipFile(out).read("Metadata/project_settings.config"))
@@ -594,18 +598,20 @@ def build_plate(plan_path: Path, plan: dict, mode: str = "auto") -> None:
     box, two = reach_box(machine0, ref, settings)
     lay_box = box if two else plate_area(machine0)
     sizes0 = []
+    max_h = max(float((a0["verts"].max(axis=0) - a0["verts"].min(axis=0))[2]) for a0, _, _ in pre)
+    fp = tower_footprint({**(ref or {}), **settings, **tower}, lh, max_h, len(fils))
     for a0, o0, _ in pre:
         sz = a0["verts"].max(axis=0) - a0["verts"].min(axis=0)
         sizes0 += [(float(sz[0]), float(sz[1]))] * max(1, min(20, int(o0.get("copies", 1))))
     if tower.get("enable_prime_tower") == "1":  # keep a strip at the back free for the tower
-        keep = float(tower.get("prime_tower_width", 15)) + 6 + 18
+        keep = fp[1] + 2 * (fp[2] + 2) + 15
         spots0 = arrange(sizes0, (lay_box[0], lay_box[1], lay_box[2], lay_box[3] - keep))
         if isinstance(spots0, int):  # too tight with the strip: use the whole area, the tower finds a corner
             spots0 = arrange(sizes0, lay_box)
     else:
         spots0 = arrange(sizes0, lay_box)
     if not isinstance(spots0, int):
-        spot, spot_note = tower_spot(tower, box, two, [(x, y, x + w, y + d) for (x, y), (w, d) in zip(spots0, sizes0)])
+        spot, spot_note = tower_spot(tower, box, two, [(x, y, x + w, y + d) for (x, y), (w, d) in zip(spots0, sizes0)], fp)
         tower.update(spot)
         tower_note += spot_note
     settings.update(tower)
@@ -646,8 +652,8 @@ def build_plate(plan_path: Path, plan: dict, mode: str = "auto") -> None:
     out = plan_path.with_suffix(".3mf")
     write_3mf(out, plan.get("name") or "plate", objects, proj, machine, plan.get("why", ""))
     note = bambu_resave(out, need_paint=any(o["paint"] for o in objects))
-    if plan.get("planner") != 2:
-        plan["planner"] = 2
+    if plan.get("planner") != 2 or plan.get("tower_fit") != 2:
+        plan["planner"], plan["tower_fit"] = 2, 2
         plan_path.write_text(json.dumps(plan, indent=2), encoding="utf-8")
     if not note:  # Bambu re-saved it: check it kept the plate-wide settings and every part's own ones
         with zipfile.ZipFile(out) as z:
@@ -735,33 +741,69 @@ def reach_box(machine: dict, ref: dict | None, settings: dict) -> tuple[tuple[fl
     return (x0, y0, x1, y1), two
 
 
-def place_tower(box: tuple[float, float, float, float], w: float, taken: list[tuple[float, float, float, float]],
-                margin: float = 8.0) -> tuple[float, float] | None:
+def tower_footprint(st: dict, lh: float, max_h: float, n_fil: int) -> tuple[float, float, float]:
+    """The prime tower's size as Bambu Studio itself works it out (Print::wipe_tower_data and
+    PartPlate::estimate_wipe_tower_size, read from its source 2026-12): (width, depth, brim) of the tower body;
+    wipe_tower_x / _y is the body's lower-left corner and the brim goes all round it. On the X2D the tower has rib
+    walls, which Bambu makes SQUARE: its size comes from the prime volume, not prime_tower_width."""
+    lists = lambda k, d: [_num(v, d) for v in st.get(k)] if isinstance(st.get(k), list) and st.get(k) else [_num(st.get(k), d)]
+    prime = max(lists("filament_prime_volume", 45))
+    if "sav" in str(_first(st.get("prime_volume_mode"), "")).lower():
+        prime = 15.0
+    nozzles = len(st["nozzle_diameter"]) if isinstance(st.get("nozzle_diameter"), list) and st.get("nozzle_diameter") else 1
+    change = max(lists("filament_change_length", 0)) * math.pi * max(lists("filament_diameter", 1.75)) ** 2 / 4
+    volume = prime * (n_fil if nozzles == 2 else n_fil - 1) + (change * (n_fil // 2) if nozzles == 2 else 0)
+    gap = _num(st.get("prime_tower_infill_gap"), 150) / 100
+    # WipeTower::min_depth_per_height {5:5, 100:20, 250:40, 350:60}, linear in between
+    steps = [(5, 5), (100, 20), (250, 40), (350, 60)]
+    min_d = steps[-1][1] if max_h >= steps[-1][0] else steps[0][1]
+    for (h0, d0), (h1, d1) in zip(steps, steps[1:]):
+        if h0 <= max_h < h1:
+            min_d = d0 + (max_h - h0) / (h1 - h0) * (d1 - d0)
+    lh = max(lh, 0.04)
+    if str(_first(st.get("prime_tower_rib_wall"), "1")) not in ("0", "false"):
+        d = max(min_d, math.sqrt(volume / lh * gap))
+        w = dep = d + _num(st.get("prime_tower_rib_width"), 8) / math.sqrt(2) + _num(st.get("prime_tower_extra_rib_length"), 0)
+    else:
+        w = _num(st.get("prime_tower_width"), 35)
+        dep = max(min_d, volume / (lh * w) * gap)
+    brim = _num(st.get("prime_tower_brim_width"), -1)
+    if brim < 0:  # auto: grows with height, 8 mm from 100 mm up
+        brim = min(8.0, max_h / 100 * 8)
+    return w, dep, brim
+
+
+def place_tower(box: tuple[float, float, float, float], fp: tuple[float, float, float],
+                taken: list[tuple[float, float, float, float]], margin: float = 5.0) -> tuple[float, float] | None:
     """The tower's lower-left corner (wipe_tower_x / _y): the first corner of the reachable area (back right, back
-    left, front right, front left, back middle) where it doesn't touch a part. Depth is estimated as its width,
-    plus its brim, and at least 40 mm deep (Bambu grows it with the purge volume)."""
+    left, front right, front left, back middle) where the whole tower, brim and all, fits and touches no part."""
     x0, y0, x1, y1 = box
-    tw, td = w + 6, max(w + 6, 40.0)
-    cands = [(x1 - tw - margin, y1 - td - margin), (x0 + margin, y1 - td - margin), (x1 - tw - margin, y0 + margin),
-             (x0 + margin, y0 + margin), ((x0 + x1 - tw) / 2, y1 - td - margin)]
+    w, d, brim = fp
+    pad = brim + 2  # brim, plus a little for the ribs' real outline
+    fw, fd = w + 2 * pad, d + 2 * pad
+    cands = [(x1 - fw - margin, y1 - fd - margin), (x0 + margin, y1 - fd - margin), (x1 - fw - margin, y0 + margin),
+             (x0 + margin, y0 + margin), ((x0 + x1 - fw) / 2, y1 - fd - margin)]
     clear = lambda a, b: a[2] + 5 <= b[0] or b[2] + 5 <= a[0] or a[3] + 5 <= b[1] or b[3] + 5 <= a[1]
-    for cx, cy in cands:
-        rect = (cx, cy, cx + tw, cy + td)
-        if cx >= x0 and cy >= y0 and all(clear(rect, t) for t in taken):
-            return round(cx + 3, 1), round(cy + 3, 1)
+    for fx, fy in cands:
+        rect = (fx, fy, fx + fw, fy + fd)
+        if fx >= x0 and fy >= y0 and rect[2] <= x1 and rect[3] <= y1 and all(clear(rect, t) for t in taken):
+            return round(fx + pad, 1), round(fy + pad, 1)
     return None
 
 
 def tower_spot(tower: dict, box: tuple[float, float, float, float], two: bool,
-               taken: list[tuple[float, float, float, float]]) -> tuple[dict, str]:
-    """wipe_tower_x / _y for a tower that's on, and a few words for the report."""
+               taken: list[tuple[float, float, float, float]], fp: tuple[float, float, float]) -> tuple[dict, str]:
+    """wipe_tower_x / _y for a tower that's on, and a few words for the report. Without a free corner the build
+    stops: Bambu would put the tower where it can't print."""
     if tower.get("enable_prime_tower") != "1":
         return {}, ""
-    spot = place_tower(box, float(tower.get("prime_tower_width", 15)), taken)
+    spot = place_tower(box, fp, taken)
     if not spot:
-        return {}, " No free corner for the tower: check where Bambu puts it."
+        raise SystemExit(f"The prime tower (about {fp[0]:.0f} x {fp[1]:.0f} mm plus a {fp[2]:.0f} mm brim) doesn't fit "
+                         "beside the part(s) where every nozzle used can reach. Turn the tower off, or use fewer parts.")
     where = " where both nozzles reach" if two else ""
-    return {"wipe_tower_x": [f"{spot[0]:g}"], "wipe_tower_y": [f"{spot[1]:g}"]}, f" It sits at x {spot[0]:g}, y {spot[1]:g}{where}."
+    return ({"wipe_tower_x": [f"{spot[0]:g}"], "wipe_tower_y": [f"{spot[1]:g}"]},
+            f" Bambu makes it about {fp[0]:.0f} x {fp[1]:.0f} mm; it sits at x {spot[0]:g}, y {spot[1]:g}{where}, all on the plate.")
 
 
 def plan_tower(parts: list[tuple[dict, dict, dict]], fils: list[str], settings: dict, lh: float, mode: str) -> tuple[dict, str]:

@@ -327,6 +327,25 @@ def main() -> int:
               and not server.tower_unreachable({**x2d, "filament_map": ["1", "1"], "wipe_tower_x": ["15"]}),
               "a project whose tower the aux nozzle can't reach is rebuilt")
 
+        # --- the prime tower is sized the way Bambu sizes it and lands wholly on the plate, where both nozzles reach
+        # (supports.py needs numpy, so only its pure tower functions are loaded here)
+        import ast
+        import math
+        src = (Path(__file__).resolve().parent / "supports.py").read_text(encoding="utf-8")
+        want = {"_first", "_num", "tower_footprint", "place_tower"}
+        ns = {"math": math}
+        exec(compile(ast.Module([n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name in want],
+                                []), "supports.py", "exec"), ns)
+        st = {"layer_height": "0.16", "filament_prime_volume": ["45", "45"], "prime_volume_mode": "Default",
+              "nozzle_diameter": ["0.4", "0.4"], "filament_change_length": ["10", "10"], "filament_diameter": ["1.75", "1.75"],
+              "prime_tower_infill_gap": "150%", "prime_tower_rib_wall": "1", "prime_tower_rib_width": "8",
+              "prime_tower_extra_rib_length": "0", "prime_tower_brim_width": "-1", "prime_tower_width": "21"}
+        w, d, brim = ns["tower_footprint"](st, 0.16, 16.0, 2)
+        x, y = ns["place_tower"]((20.5, 0, 256, 256), (w, d, brim), [(112.25, 106.85, 143.75, 149.15)])
+        check(abs(w - 38.36) < 0.1 and w == d and abs(brim - 1.28) < 0.01
+              and x - brim >= 20.5 and y - brim >= 0 and x + w + brim <= 256 and y + d + brim <= 256,
+              "the prime tower is Bambu's size (rib walls: square) and fits on the plate where both nozzles reach")
+
         # --- Print Plate: add parts (another version of a part swaps it), copies and purpose, never a part itself
         r = call("POST", "/api/plate/add?path=" + urllib.request.quote("hook/hook_v1.stl"))[1]
         r = call("POST", "/api/plate/add?path=" + urllib.request.quote("block/block_v1.stl"))[1]

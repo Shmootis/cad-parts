@@ -2378,7 +2378,8 @@ def plate_info() -> dict:
     # the project is current if it was built from exactly these parts and answers, and no model changed since
     snap = {"items": t["items"], "setup": t["setup"]}
     fresh = bool(t["built"] == snap and proj.is_file()
-                 and all(i["exists"] and i["mtime"] <= proj.stat().st_mtime + 1 for i in items))
+                 and all(i["exists"] and i["mtime"] <= proj.stat().st_mtime + 1 for i in items)
+                 and (t["setup"].get("tower") == "off" or _tower_fit(proj)))  # older plates: tower sized too small
     return {"ok": True, "items": items, "setup": t["setup"], "project": proj.is_file(), "current": fresh,
             "filaments": bambu_filaments(), "frequent": frequent_filaments(), "plates": BED_TYPES,
             "job": _jobs.get("plate") or {}}
@@ -2559,7 +2560,7 @@ def print_setup(rel: str) -> dict:
             with zipfile.ZipFile(sp) as z:
                 ps = json.loads(z.read("Metadata/project_settings.config"))
             built_tower = "on" if str(ps.get("enable_prime_tower")) == "1" else "off"
-            stale = tower_unreachable(ps)
+            stale = tower_unreachable(ps) or (built_tower == "on" and not _tower_fit(sp))
         except (OSError, KeyError, ValueError, zipfile.BadZipFile):
             pass
     if stale:
@@ -2590,6 +2591,15 @@ def tower_unreachable(ps: dict) -> bool:
     except (TypeError, ValueError, IndexError):
         return False
     return False
+
+
+def _tower_fit(sp: Path) -> bool:
+    """The project's plan says its tower was placed at Bambu's real size (supports.py "tower_fit"). Projects built
+    before 0.1.35 sized it too small, so a tower in the back corner could run off the plate."""
+    try:
+        return json.loads(sp.with_suffix(".json").read_text(encoding="utf-8")).get("tower_fit") == 2
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 def save_print_setup(rel: str, body: dict) -> dict:
@@ -2663,6 +2673,82 @@ def support_brief(origin: str, message: str) -> str:
             " every overhang except blocked ones; filament is a stock Bambu profile name)]")
 
 
+PR_KEY = ".pr:"  # + part name: an Open Print-Ready run (counts as one of the chats, never shown in one)
+
+
+def _printready_run(rel: str, message: str) -> None:
+    """Open Print-Ready: Claude builds the project in the background (no chat, nothing to read), then Bambu Studio
+    opens it. The app follows it through the "pr:<rel>" job."""
+    job, origin = "pr:" + rel, rel.split("/")[0]
+    key = PR_KEY + origin
+    start = time.time()
+    stl = safe_path(rel)
+    texts: list[str] = []
+
+    def emit(ev):
+        if ev.get("t") == "text":
+            texts.append(ev["text"])
+        elif ev.get("t") == "error":
+            texts.append("Error: " + ev["text"])
+    try:
+        claude = find_claude()
+        if not claude:
+            raise OSError("Claude Code isn't installed. Open Settings → Check Setup.")
+        prompt = (message + support_brief(origin, message)
+                  + "\n[This is not a chat: nobody reads your reply and nobody can answer. Never ask anything: decide what's "
+                    "still unknown sensibly and build. Your whole reply is one short line; if the build fails for good, that "
+                    "line says why in plain words.]")
+        args = [claude, "-p", "--output-format", "stream-json", "--verbose",
+                "--permission-mode", "acceptEdits", "--allowedTools", *ALLOWED_TOOLS,
+                "--strict-mcp-config", "--mcp-config", str(MCP_NONE), "--tools", CHAT_TOOLS,
+                "--append-system-prompt", chat_prompt()]
+        model = load_state()["settings"]["model"]
+        if model:
+            args += ["--model", model]
+        bash = find_git_bash()
+        if bash:
+            os.environ["CLAUDE_CODE_GIT_BASH_PATH"] = bash
+        proc, errs, _ = _start_turn(args, prompt, emit, key=key)
+        sp = support_project(stl) if stl else None
+        if proc is None or not (sp and sp.stat().st_mtime >= start - 1):
+            stopped = proc is not None and proc.returncode and not texts
+            reply = " ".join(x.strip() for x in texts if x.strip())
+            raise OSError("Stopped." if stopped else (reply[-300:] or "".join(errs or []).strip()[-300:] or "No project was built."))
+        r = open_with("bambu", rel, True)
+        _job(job, state="done", opened=r.get("ok"), open_error=r.get("error", ""))
+    finally:
+        with _chats_lock:
+            _chats.pop(key, None)
+
+
+def printready_build(rel: str, body: dict) -> dict:
+    """Start an Open Print-Ready build of this STL with the Print Setup message the app made from its answers."""
+    p = safe_path(rel)
+    message = str(body.get("message") or "")
+    if not p or not p.is_file() or p.suffix.lower() != ".stl" or "/" not in rel:
+        return {"ok": False, "error": "not an STL in your parts folder"}
+    if not message.startswith(f"Make {p.name} print-ready."):
+        return {"ok": False, "error": "bad request"}
+    origin = rel.split("/")[0]
+    with _chats_lock:
+        if PR_KEY + origin in _chats or origin in _chats:
+            return {"ok": False, "error": "Claude is still working on this part"}
+        if len(_chats) >= MAX_CHATS:
+            return {"ok": False, "error": f"{MAX_CHATS} chats are already running: wait for one to finish"}
+        _chats[PR_KEY + origin] = None
+    _jobs.pop("pr:" + rel, None)
+    _job("pr:" + rel, state="running", step="", error="")
+    threading.Thread(target=_run_job, args=("pr:" + rel, lambda: _printready_run(rel, message[:4000])), daemon=True).start()
+    return {"ok": True}
+
+
+def printready_stop(rel: str) -> dict:
+    proc = _chats.get(PR_KEY + rel.split("/")[0])
+    if proc and proc.poll() is None:
+        _kill_tree(proc)
+    return {"ok": True}
+
+
 def run_chat(handler, message: str, session: str | None, context: str, origin: str = ""):
     """Stream one Claude turn to the browser as newline-delimited JSON events."""
     global _turn_starts
@@ -2691,6 +2777,9 @@ def run_chat(handler, message: str, session: str | None, context: str, origin: s
     with _chats_lock:
         if key in _chats:
             emit({"t": "error", "text": "Claude is still working on the last message in this chat."})
+            return
+        if PR_KEY + key in _chats:
+            emit({"t": "error", "text": "Claude is making this part print-ready. Send this again when Bambu Studio opens."})
             return
         if len(_chats) >= MAX_CHATS:
             emit({"t": "error", "text": f"{MAX_CHATS} chats are already running. Wait for one to finish, or stop one."})
@@ -3146,6 +3235,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(plate_add(q.get("path", [""])[0]))
         if u.path == "/api/plate/build":
             return self.json(plate_build())
+        if u.path == "/api/printready/build":
+            return self.json(printready_build(q.get("path", [""])[0], self.body_json() or {}))
+        if u.path == "/api/printready/stop":
+            return self.json(printready_stop(q.get("path", [""])[0]))
         if u.path == "/api/plate/stop":
             return self.json(plate_stop())
         if u.path == "/api/plate/open":

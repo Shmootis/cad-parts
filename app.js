@@ -601,9 +601,9 @@ $('pmenu').onclick = e => {
 const COLORS = [['', 'Default'], ['#f2f2ee', 'White'], ['#8a8d91', 'Grey'], ['#2a2a2c', 'Black'], ['#d6362f', 'Red'], ['#f07f1c', 'Orange'],
   ['#f2c531', 'Yellow'], ['#3fa34d', 'Green'], ['#2f6fd6', 'Blue'], ['#7d4fc4', 'Purple']];
 // Open Print-Ready: one click. If this version already has a print-ready project, Bambu Studio opens it straight away.
-// Otherwise Claude plans one in this part's chat (the app measures the overhangs, Claude picks settings and regions,
-// supports.py writes a Bambu project with them painted in) and Bambu Studio opens it as soon as it's built.
-const supportsPending = new Map(); // chat key -> {part, file} waiting for its plan
+// Otherwise Claude builds one in the background, never in the chat (the app measures the overhangs, Claude picks
+// settings and regions, supports.py writes a Bambu project with them painted in) and Bambu Studio opens it when it's built.
+const prBuilding = new Set(); // part/file being made print-ready in the background
 const openSupports = (name, file) => post(`/api/open?app=bambu&path=${encodeURIComponent(name + '/' + file)}&supports=1`)
   .then(r => toast(r.ok ? 'Opening in Bambu Studio, ready to slice' : 'Bambu Studio: ' + (r.error || 'failed')));
 // Open Print-Ready uses the part's Print Setup answers without asking: the project that's already built opens if it
@@ -628,9 +628,23 @@ function buildPrintReady(name, f, a, noOverhangs) { // Claude makes the project 
     : a.interface === 'no' ? 'supports without interface layers'
     : `supports with interface layers in ${a.interface_filament ? a.interface_filament + (a.where === 'aux' ? ' (loaded on the auxiliary nozzle spool)' : ' (loaded in the AMS)') + (a.whole_support === 'yes' ? ' (the whole support in it)' : ' (contact layers only; the rest of the support in the part filament)') : 'the part filament'}`;
   const lines = [`part filament: ${a.filament}`, sup, `plate: ${a.plate}`, `prime tower: ${a.tower}`];
-  supportsPending.set(chatKey(name), { part: name, file: f.file });
-  editChat.send(`Make ${f.file} print-ready.\n[Print setup: ${lines.join('; ')}]`);
-  renderOpenButtons(f);
+  const rel = name + '/' + f.file; // Claude builds it in the background: nothing goes in the chat
+  prBuilding.add(rel); renderOpenButtons(f);
+  postJSON('/api/printready/build?path=' + encodeURIComponent(rel), { message: `Make ${f.file} print-ready.\n[Print setup: ${lines.join('; ')}]` })
+    .then(r => {
+      if (r.ok) { watchPrintReady(rel); return; }
+      prBuilding.delete(rel); toast("Couldn't start: " + (r.error || 'failed')); if (data && sel) renderDetail();
+    });
+}
+function watchPrintReady(rel) { // the build runs on the server: Bambu Studio opens by itself when it's done
+  const t = setInterval(async () => {
+    const j = await (await fetch('/api/job?what=' + encodeURIComponent('pr:' + rel), { cache: 'no-store' })).json().catch(() => null);
+    if (!j || j.state === 'running') return;
+    clearInterval(t); prBuilding.delete(rel);
+    if (j.state === 'done') toast(j.opened ? 'Opening in Bambu Studio, ready to slice' : 'Built, but Bambu Studio didn\'t open: ' + (j.open_error || ''));
+    else toast("Couldn't make it print-ready: " + (j.error || 'failed'));
+    await load(); if (data && sel) renderDetail();
+  }, 1500);
 }
 async function planSupports() {
   $('pmenu').hidden = true;
@@ -643,7 +657,7 @@ async function planSupports() {
   const a = setupOf(r.saved);
   if (sameSetup(a, builtSetup(r, f))) { openSupports(name, f.file); return; }
   if (busy.has(chatKey(name))) { toast('Claude is still working on this part'); return; }
-  toast('Making it print-ready with your Print Setup…');
+  if (prBuilding.has(name + '/' + f.file)) return;
   buildPrintReady(name, f, a, !!(r.summary && !r.summary.spots));
 }
 function openPrintSetup() {
@@ -740,14 +754,6 @@ async function printSetup(name, f, mode = 'open', pre = null) {
     box.hidden = true;
     buildPrintReady(name, f, a, $('psSup').hidden);
   };
-}
-async function supportsTurnEnded(k) { // a chat turn finished: open the project if one was waiting for it
-  const w = supportsPending.get(k); if (!w) return;
-  const p = part(w.part), f = p && allFiles(p).find(x => x.file === w.file);
-  if (f && f.supports) { supportsPending.delete(k); openSupports(w.part, w.file); }
-  else toast('Claude has a question first: answer it in the chat and Bambu Studio opens when it\'s ready');
-  // (no project yet: Claude asked something; keep waiting, the turn after your answer opens it)
-  if (sel === w.part) renderDetail();
 }
 async function setColor(name, c) {
   const p = part(name); if (!p) return;
@@ -942,13 +948,13 @@ function renderOpenButtons(f) {
   b.innerHTML = `<img src="/api/appicon?id=${encodeURIComponent(a.id)}" alt="" onerror="this.style.display='none'">Open in Slicer`;
   b.title = 'Open in ' + a.name;
   // Open Print-Ready: Bambu Studio only (it reads the painted supports), STL versions only
-  const s = $('bSupports'), bambu = appById('bambu'), w = supportsPending.get(chatKey(sel));
+  const s = $('bSupports'), bambu = appById('bambu');
   s.hidden = $('bPrintSetup').hidden = !bambu || sel === NEW || !f || f.ext !== '.stl';
   if (s.hidden) return;
-  const working = !!(w && w.file === f.file && busy.has(chatKey(sel))), asking = !!(w && w.file === f.file) && !working;
+  const working = prBuilding.has(sel + '/' + f.file);
   s.disabled = working;
   s.innerHTML = working ? '<i class="sspin"></i>Getting it ready…'
-    : '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5l1.9 5.1 5.1 1.9-5.1 1.9L12 17.5l-1.9-5.1L5 10.5l5.1-1.9z"/><path d="M19 15.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/></svg>' + (asking ? 'Answer in the chat…' : 'Open Print-Ready');
+    : '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5l1.9 5.1 5.1 1.9-5.1 1.9L12 17.5l-1.9-5.1L5 10.5l5.1-1.9z"/><path d="M19 15.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/></svg>' + 'Open Print-Ready';
   s.title = f.supports ? 'Open in Bambu Studio, tuned for this part and ready to slice'
     : 'Claude tunes supports, bridges, layers, cooling and the rest for this version (a minute or two), then Bambu Studio opens it ready to slice';
 }
@@ -1782,7 +1788,6 @@ function makeChat({ msgs, form, input, sendBtn, clearBtn, key, context, onSend, 
       turn.sk = turn.k.startsWith('part:') ? turn.k.slice(5) : '';
       c.msgs.push(pics.length ? { role: 'user', text, images: pics.map(x => x.url) } : { role: 'user', text });
       busy.set(turn.k, turn); save(); renderChats();
-      if (supportsPending.has(turn.k) && data && sel) renderDetail(); // Open Print-Ready shows it's working again
       const message = (text || 'See the attached picture.') + (pics.length ? '\n\n[Attached pictures: ' + pics.map(x => x.path).join(' | ') + ']' : '');
       onSend && onSend();
       let res;
@@ -1813,7 +1818,7 @@ function makeChat({ msgs, form, input, sendBtn, clearBtn, key, context, onSend, 
         }
       } catch { c.msgs.push({ role: 'err', text: "Lost the connection to the CAD Parts server." }); }
       const built = turn.building;
-      busy.delete(turn.k); lastTurnEnd = Date.now(); save(); renderChats(); load().then(() => supportsTurnEnded(turn.k));
+      busy.delete(turn.k); lastTurnEnd = Date.now(); save(); renderChats(); load();
       if (!document.hasFocus() && settings.notify) { // you're in another window: Windows notification
         const last = [...c.msgs].reverse().find(m => m.role === 'claude' || m.role === 'err');
         const who = turn.k === 'new' ? 'new part' : pretty(turn.k.slice(5));
