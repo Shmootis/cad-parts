@@ -320,6 +320,12 @@ def main() -> int:
         # --- the Print Setup form's prime tower choice reaches the build (On / Off; no form: the analysis decides)
         check(server._tower_mode("Make x.stl print-ready.\n[Print setup: plate: P; prime tower: off]") == "off"
               and server._tower_mode("Make x.stl print-ready.") == "auto", "the form's Prime tower choice reaches the build")
+        x2d = {"enable_prime_tower": "1", "filament_map": ["1", "2"], "prime_tower_width": "15",
+               "extruder_printable_area": ["0x0,256x0,256x256,0x256", "20.5x0,256x0,256x256,20.5x256"]}
+        check(server.tower_unreachable({**x2d, "wipe_tower_x": ["15"], "wipe_tower_y": ["220"]})
+              and not server.tower_unreachable({**x2d, "wipe_tower_x": ["224"], "wipe_tower_y": ["211"]})
+              and not server.tower_unreachable({**x2d, "filament_map": ["1", "1"], "wipe_tower_x": ["15"]}),
+              "a project whose tower the aux nozzle can't reach is rebuilt")
 
         # --- Print Plate: add parts (another version of a part swaps it), copies and purpose, never a part itself
         r = call("POST", "/api/plate/add?path=" + urllib.request.quote("hook/hook_v1.stl"))[1]

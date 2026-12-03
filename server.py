@@ -2552,16 +2552,44 @@ def print_setup(rel: str) -> dict:
     built = (saved.pop("built", None) or {}).get(p.name) if isinstance(saved, dict) else None
     frequent = frequent_filaments()
     built_tower = None  # what the project that's already built really has (older ones predate the Prime tower choice)
+    stale = False  # the project needs rebuilding whatever the answers (its tower is where a nozzle it uses can't reach)
     sp = support_project(p)
     if sp:
         try:
             with zipfile.ZipFile(sp) as z:
-                built_tower = "on" if str(json.loads(z.read("Metadata/project_settings.config")).get("enable_prime_tower")) == "1" else "off"
+                ps = json.loads(z.read("Metadata/project_settings.config"))
+            built_tower = "on" if str(ps.get("enable_prime_tower")) == "1" else "off"
+            stale = tower_unreachable(ps)
         except (OSError, KeyError, ValueError, zipfile.BadZipFile):
             pass
+    if stale:
+        built, built_tower = None, None
     a = part_analysis(rel)
-    return {"ok": True, "filaments": fils, "frequent": frequent, "plates": BED_TYPES, "saved": saved, "built": built, "built_tower": built_tower,
+    return {"ok": True, "filaments": fils, "frequent": frequent, "plates": BED_TYPES, "saved": saved, "built": built, "built_tower": built_tower, "stale": stale,
             "summary": a.get("summary"), "error": a.get("error")}
+
+
+def tower_unreachable(ps: dict) -> bool:
+    """A project's prime tower sits where a nozzle the print uses can't reach (projects built before 0.1.33 kept
+    Bambu's stock spot at x 15, which the X2D's auxiliary nozzle can't reach): Bambu refuses to slice it."""
+    if str(ps.get("enable_prime_tower")) != "1":
+        return False
+    fmap = ps.get("filament_map") or []
+    used = {str(v) for v in fmap} if isinstance(fmap, list) else set()
+    areas = ps.get("extruder_printable_area") or []
+    if len(used) < 2 or not isinstance(areas, list) or len(areas) < 2:
+        return False
+    try:
+        x = float((ps.get("wipe_tower_x") or ["15"])[0])
+        y = float((ps.get("wipe_tower_y") or ["220"])[0])
+        w = float(ps.get("prime_tower_width") or 35)
+        for a in areas[:2]:
+            pts = [list(map(float, q.split("x"))) for q in str(a).split(",") if "x" in q]
+            if pts and (x < min(q[0] for q in pts) or y < min(q[1] for q in pts) or x + w > max(q[0] for q in pts)):
+                return True
+    except (TypeError, ValueError, IndexError):
+        return False
+    return False
 
 
 def save_print_setup(rel: str, body: dict) -> dict:

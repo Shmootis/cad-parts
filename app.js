@@ -617,7 +617,8 @@ const setupOf = sv => { // saved answers with the form's defaults filled in
   return Object.fromEntries(SETUP_KEYS.map(k => [k, a[k] || '']));
 };
 const sameSetup = (a, built) => !!built && SETUP_KEYS.every(k => (setupOf(a)[k] || '') === (setupOf(built)[k] || ''));
-const builtSetup = (r, f) => { // the answers the built project was made with (null: none, or not known)
+const builtSetup = (r, f) => { // the answers the built project was made with (null: none, not known, or it needs rebuilding)
+  if (r.stale) return null;
   const known = r.built || (r.saved && r.saved.filament ? r.saved : null);
   return f.supports && known ? { ...known, ...(r.built_tower ? { tower: r.built_tower } : {}) } : null;
 };
