@@ -37,8 +37,6 @@
       <div class="setrow"><span>Tools on This PC<small id="sHealthInfo">Claude Code, sign-in, CAD engine, Blender…</small></span><button id="sHealth" type="button">Check Setup</button></div>
       <div class="setrow"><span>Move to Another PC<small id="sExportInfo">All your parts in one file</small></span><button id="sExport" type="button">Export My Parts</button></div>
       <div class="setrow"><span>CAD Parts Version<small id="sVersion">…</small></span><button id="sUpdate" type="button" class="primary" hidden>Get Update</button></div>
-      <label class="setrow"><span>Prime Tower<small>When a print switches filament or nozzle</small></span>
-        <select id="sTower"><option value="auto">Automatic</option><option value="on">Always</option><option value="off">Never</option></select></label>
       <label class="setrow"><span>Build Finished Notifications<small>When the app is in the background</small></span><input id="sNotify" type="checkbox"></label>
       <div class="setrow"><span>Dictation Key<small id="sMicKeyInfo">Starts and stops the mic in the chat</small></span><button id="sMicKey" type="button"></button></div>
       <div class="keys"><b>Keyboard Shortcuts</b><div class="kgrid">
@@ -193,30 +191,23 @@
 <div id="psetup" class="askwrap" hidden>
   <form id="psForm" class="askbox psbox" autocomplete="off">
     <h3>Print Setup</h3>
-    <div class="field"><span>Filament for the part</span>
-      <div class="fpick" id="psFil"><input placeholder="Search filaments…" spellcheck="false"><div class="fplist" hidden></div></div></div>
+    <div class="field"><span>Filament</span><div class="fpick" id="psFil"><input placeholder="Search filaments…" spellcheck="false"><div class="fplist" hidden></div></div></div>
     <div id="psSup" class="pssec">
-      <div class="field"><span>Support interface layers</span><div class="seg">
-        <label><input type="radio" name="psIf" value="yes">Yes</label><label><input type="radio" name="psIf" value="no">No</label></div></div>
+      <div class="field"><span>Contact layers</span>
+        <div class="seg"><label><input type="radio" name="psIf" value="yes">Yes</label><label><input type="radio" name="psIf" value="no">No</label></div></div>
       <div id="psIfBox" class="pssub">
-        <div class="field"><span>Interface filament</span>
-          <div class="fpick" id="psIfFil"><input placeholder="Search filaments…" spellcheck="false"><div class="fplist" hidden></div></div></div>
+        <div class="field"><span>Contact filament</span><div class="fpick" id="psIfFil"><input placeholder="Search filaments…" spellcheck="false"><div class="fplist" hidden></div></div></div>
         <div id="psIfMore" class="pssub">
           <div class="field"><span>Use it for</span><div class="seg">
-            <label><input type="radio" name="psAll" value="no">Contact layers only</label><label><input type="radio" name="psAll" value="yes">The whole support</label></div></div>
-          <div class="field"><span>Loaded on</span><div class="seg">
-            <label><input type="radio" name="psWhere" value="aux">Auxiliary nozzle</label><label><input type="radio" name="psWhere" value="ams">AMS</label></div></div>
-          <div class="field"><span>Prime Tower</span><div class="seg">
-            <label><input type="radio" name="psTower" value="auto">Automatic</label><label><input type="radio" name="psTower" value="on">Always</label><label><input type="radio" name="psTower" value="off">Never</label></div></div>
+            <label><input type="radio" name="psAll" value="no">Contact layers</label><label><input type="radio" name="psAll" value="yes">Whole support</label></div></div>
+          <div class="field"><span>Spool</span><div class="seg">
+            <label><input type="radio" name="psWhere" value="aux">Aux nozzle</label><label><input type="radio" name="psWhere" value="ams">AMS</label></div></div>
+          <div class="field"><span>Prime tower</span>
+            <div class="seg"><label><input type="radio" name="psTower" value="on">On</label><label><input type="radio" name="psTower" value="off">Off</label></div></div>
         </div>
       </div>
     </div>
-    <div class="field"><span>What's it for?</span><div class="seg">
-      <label><input type="radio" name="psUse" value="strength">Strength</label><label><input type="radio" name="psUse" value="looks">Looks</label>
-      <label><input type="radio" name="psUse" value="fit">Accurate Fit</label><label><input type="radio" name="psUse" value="speed">Fast</label>
-      <label><input type="radio" name="psUse" value="">Claude Decides</label></div></div>
-    <label class="field"><span>Build Plate</span><select id="psPlate"></select></label>
-    <label class="field"><span>Anything else?</span><textarea id="psNote" rows="2" maxlength="400" placeholder="Optional, e.g. the back face shows"></textarea></label>
+    <label class="field"><span>Plate</span><select id="psPlate"></select></label>
     <div class="srow"><span id="psErr" class="perr"></span><span class="spacer"></span>
       <button type="button" id="psCancel" class="ghost">Cancel</button><button type="submit" class="primary" id="psGo">Build & Open</button></div>
   </form>
@@ -225,24 +216,23 @@
   <form id="plForm" class="askbox psbox plbox" autocomplete="off">
     <h3>Print Plate</h3>
     <div id="plItems" class="plitems"></div>
-    <div class="field"><span>Filament for the parts</span>
-      <div class="fpick" id="plFil"><input placeholder="Search filaments…" spellcheck="false"><div class="fplist" hidden></div></div></div>
-    <div class="field"><span>Support interface layers</span><div class="seg">
-      <label><input type="radio" name="plIf" value="yes">Yes</label><label><input type="radio" name="plIf" value="no">No</label></div></div>
-    <div id="plIfBox" class="pssub">
-      <div class="field"><span>Interface filament</span>
-        <div class="fpick" id="plIfFil"><input placeholder="Search filaments…" spellcheck="false"><div class="fplist" hidden></div></div></div>
-      <div id="plIfMore" class="pssub">
-        <div class="field"><span>Use it for</span><div class="seg">
-          <label><input type="radio" name="plAll" value="no">Contact layers only</label><label><input type="radio" name="plAll" value="yes">The whole support</label></div></div>
-        <div class="field"><span>Loaded on</span><div class="seg">
-          <label><input type="radio" name="plWhere" value="aux">Auxiliary nozzle</label><label><input type="radio" name="plWhere" value="ams">AMS</label></div></div>
-          <div class="field"><span>Prime Tower</span><div class="seg">
-            <label><input type="radio" name="plTower" value="auto">Automatic</label><label><input type="radio" name="plTower" value="on">Always</label><label><input type="radio" name="plTower" value="off">Never</label></div></div>
+    <div class="field"><span>Filament</span><div class="fpick" id="plFil"><input placeholder="Search filaments…" spellcheck="false"><div class="fplist" hidden></div></div></div>
+    <div class="pssec">
+      <div class="field"><span>Contact layers</span>
+        <div class="seg"><label><input type="radio" name="plIf" value="yes">Yes</label><label><input type="radio" name="plIf" value="no">No</label></div></div>
+      <div id="plIfBox" class="pssub">
+        <div class="field"><span>Contact filament</span><div class="fpick" id="plIfFil"><input placeholder="Search filaments…" spellcheck="false"><div class="fplist" hidden></div></div></div>
+        <div id="plIfMore" class="pssub">
+          <div class="field"><span>Use it for</span><div class="seg">
+            <label><input type="radio" name="plAll" value="no">Contact layers</label><label><input type="radio" name="plAll" value="yes">Whole support</label></div></div>
+          <div class="field"><span>Spool</span><div class="seg">
+            <label><input type="radio" name="plWhere" value="aux">Aux nozzle</label><label><input type="radio" name="plWhere" value="ams">AMS</label></div></div>
+          <div class="field"><span>Prime tower</span>
+            <div class="seg"><label><input type="radio" name="plTower" value="on">On</label><label><input type="radio" name="plTower" value="off">Off</label></div></div>
+        </div>
       </div>
     </div>
-    <label class="field"><span>Build Plate</span><select id="plPlate"></select></label>
-    <label class="field"><span>Anything else?</span><textarea id="plNote" rows="2" maxlength="400" placeholder="Optional, e.g. print the hooks first"></textarea></label>
+    <label class="field"><span>Plate</span><select id="plPlate"></select></label>
     <div id="plStatus" class="plstatus" hidden></div>
     <div class="srow"><button type="button" id="plClear" class="ghost">Clear Plate</button><span id="plErr" class="perr"></span><span class="spacer"></span>
       <button type="button" id="plClose" class="ghost">Close</button><button type="button" id="plStop" hidden>Stop</button><button type="submit" class="primary" id="plGo">Build & Open</button></div>

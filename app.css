@@ -370,6 +370,10 @@ kbd{font:11.5px/1 "Segoe UI",system-ui,sans-serif;background:var(--surface-2);bo
 .pssec,.pssub{display:flex;flex-direction:column;gap:12px}
 .pssub{padding-left:12px;border-left:2px solid var(--line)}
 .fpick{position:relative}
+.psbox .pshead{font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);
+  margin:8px 0 -2px;padding-top:8px;border-top:1px solid var(--line)}
+.psbox h3+.pshead{border-top:none;padding-top:0;margin-top:0}
+.psbox .fhint{font-size:11.5px;color:var(--muted);margin-top:-3px}
 .fpick input{width:100%;box-sizing:border-box;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:inherit;outline:none}
 .fpick input:focus{border-color:var(--accent)}
 .fplist{position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:5;max-height:240px;overflow:auto;background:var(--surface);

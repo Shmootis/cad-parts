@@ -671,23 +671,22 @@ async function printSetup(name, f, mode = 'open') {
   filPicker('psIfFil', r.filaments, freq, sv.interface_filament || '', true);
   $('psPlate').innerHTML = r.plates.map(n => `<option${n === (sv.plate || r.plates[0]) ? ' selected' : ''}>${esc(n)}</option>`).join('');
   radio('psIf', sv.interface || 'yes'); radio('psAll', sv.whole_support === 'yes' ? 'yes' : 'no');
-  radio('psWhere', sv.where || 'aux'); radio('psUse', sv.purpose || '');
-  radio('psTower', sv.tower || settings.prime_tower || 'auto'); // per print; Settings > Prime Tower is the starting choice
-  $('psNote').value = sv.note || '';
+  radio('psWhere', sv.where || 'aux');
+  radio('psTower', sv.tower === 'off' ? 'off' : 'on'); // per print: On unless this part was set to Off
   $('psSup').hidden = !!(r.summary && !r.summary.spots); // nothing overhangs: no support questions
   const gather = () => {
     const ifFil = $('psIfFil').dataset.value;
     return { filament: $('psFil').dataset.value, interface: radioVal('psIf') || 'yes', interface_filament: ifFil,
       where: radioVal('psWhere') || 'aux', whole_support: ifFil && radioVal('psAll') === 'yes' ? 'yes' : 'no',
-      purpose: radioVal('psUse') || '', plate: $('psPlate').value, note: $('psNote').value.trim(),
-      tower: radioVal('psTower') || settings.prime_tower || 'auto' };
+      plate: $('psPlate').value,
+      tower: radioVal('psTower') || 'on' };
   };
   // the answers this version's project was built with (older projects: the saved answers they were made from)
   const builtWith = f.supports ? (r.built || sv) : null;
   const unchanged = () => !!builtWith && Object.keys(gather()).every(k => (gather()[k] || '') === (builtWith[k] || '')
     || (k === 'interface' && !builtWith[k] && gather()[k] === 'yes') || (k === 'where' && !builtWith[k] && gather()[k] === 'aux')
     || (k === 'whole_support' && !builtWith[k] && gather()[k] === 'no')
-    || (k === 'tower' && !builtWith[k] && gather()[k] === (settings.prime_tower || 'auto')));
+    || (k === 'tower' && builtWith[k] !== 'off' && gather()[k] === 'on'));
   const label = () => { $('psGo').textContent = mode === 'save' ? 'Save' : unchanged() ? 'Open' : f.supports ? 'Rebuild & Open' : 'Build & Open'; };
   const show = () => { const on = radioVal('psIf') === 'yes'; $('psIfBox').hidden = !on; $('psIfMore').hidden = !on || !$('psIfFil').dataset.value; label(); };
   document.querySelectorAll('[name=psIf]').forEach(i => { i.onchange = show; }); $('psIfFil').onchange = show; $('psFil').onchange = label;
@@ -714,8 +713,7 @@ async function printSetup(name, f, mode = 'open') {
     const sup = $('psSup').hidden ? 'no overhangs need support (skip supports unless you find a reason)'
       : a.interface === 'no' ? 'supports without interface layers'
       : `supports with interface layers in ${a.interface_filament ? a.interface_filament + (a.where === 'aux' ? ' (loaded on the auxiliary nozzle spool)' : ' (loaded in the AMS)') + (a.whole_support === 'yes' ? ' (the whole support in it)' : ' (contact layers only; the rest of the support in the part filament)') : 'the part filament'}`;
-    const lines = [`part filament: ${a.filament}`, sup, `purpose: ${a.purpose || 'your call'}`, `plate: ${a.plate}`, `prime tower: ${a.tower}`];
-    if (a.note) lines.push(`also: ${a.note}`);
+    const lines = [`part filament: ${a.filament}`, sup, `plate: ${a.plate}`, `prime tower: ${a.tower}`];
     supportsPending.set(chatKey(name), { part: name, file: f.file });
     editChat.send(`Make ${f.file} print-ready.\n[Print setup: ${lines.join('; ')}]`);
     renderOpenButtons(f);
@@ -778,7 +776,6 @@ document.addEventListener('click', e => { if (!$('pmenu').hidden && !$('pmenu').
 // each is for), one shared setup (filament, interface, plate), then Build & Open. Claude plans every part's supports
 // and settings in the background (no chat), supports.py lays them out on one plate, and Bambu Studio opens it.
 let plate = null, platePoll = null, plateSave = null;
-const PURPOSE = [['', 'Claude Decides'], ['strength', 'Strength'], ['looks', 'Looks'], ['fit', 'Accurate Fit'], ['speed', 'Fast']];
 const verLabel = f => { const m = f.match(/_v(\d+)(?:_(.+))?\.stl$/i); return m ? 'v' + m[1] + (m[2] ? ' · ' + m[2].replace(/-/g, ' ') : '') : f; };
 function plateBadge(n) { $('bPlate').hidden = !n; $('plateN').textContent = n || ''; }
 async function plateLoad() {
@@ -797,16 +794,15 @@ async function addToPlate() {
 }
 const plateForm = () => ({
   items: [...$('plItems').querySelectorAll('.plrow')].map(row => ({ rel: row.dataset.rel, copies: +row.querySelector('.plcopies b').textContent,
-    purpose: row.querySelector('select').value, note: row.dataset.note || '' })),
+    purpose: '', note: '' })),
   setup: { filament: $('plFil').dataset.value || '', interface: radioVal('plIf') || 'yes', interface_filament: $('plIfFil').dataset.value || '',
     where: radioVal('plWhere') || 'aux', whole_support: $('plIfFil').dataset.value && radioVal('plAll') === 'yes' ? 'yes' : 'no',
-    plate: $('plPlate').value, note: $('plNote').value.trim(), tower: radioVal('plTower') || settings.prime_tower || 'auto' } });
+    plate: $('plPlate').value, tower: radioVal('plTower') || 'on' } });
 function plateRows() {
   const items = plate.items;
-  $('plItems').innerHTML = items.length ? items.map(it => `<div class="plrow${it.exists ? '' : ' missing'}" data-rel="${esc(it.rel)}" data-note="${esc(it.note || '')}">
+  $('plItems').innerHTML = items.length ? items.map(it => `<div class="plrow${it.exists ? '' : ' missing'}" data-rel="${esc(it.rel)}">
       <span class="plname"><b>${esc(tc(pretty(it.part)))}</b><small>${it.exists ? esc(verLabel(it.file)) : 'This version isn\'t there any more'}</small></span>
       <span class="plcopies" title="Copies"><button type="button" data-d="-1">−</button><b>${it.copies}</b><button type="button" data-d="1">+</button></span>
-      <select title="What's it for?">${PURPOSE.map(([v, l]) => `<option value="${v}"${v === (it.purpose || '') ? ' selected' : ''}>${l}</option>`).join('')}</select>
       <button type="button" class="plx" title="Take Off the Plate">×</button></div>`).join('')
     : '<div class="plempty">Nothing on the plate yet: open a part and use ⋯ > Add to Print Plate.</div>';
   $('plItems').querySelectorAll('.plcopies button').forEach(b => b.onclick = () => {
@@ -844,8 +840,7 @@ async function openPlate() {
   filPicker('plIfFil', r.filaments, r.frequent, sv.interface_filament || '', true);
   $('plPlate').innerHTML = r.plates.map(n => `<option${n === (sv.plate || r.plates[0]) ? ' selected' : ''}>${esc(n)}</option>`).join('');
   radio('plIf', sv.interface || 'yes'); radio('plAll', sv.whole_support === 'yes' ? 'yes' : 'no'); radio('plWhere', sv.where || 'aux');
-  radio('plTower', sv.tower || settings.prime_tower || 'auto');
-  $('plNote').value = sv.note || '';
+  radio('plTower', sv.tower === 'off' ? 'off' : 'on');
   $('plFil').onchange = $('plIfFil').onchange = plateChanged;
   $('plForm').oninput = $('plForm').onchange = e => { if (e.target.closest('.fpick')) return; plateChanged(); };
   const ifOn = radioVal('plIf') === 'yes'; $('plIfBox').hidden = !ifOn; $('plIfMore').hidden = !ifOn || !$('plIfFil').dataset.value;
@@ -2111,17 +2106,16 @@ function openSettings(force) {
   $('sModel').value = settings.model || ''; $('sKeep').value = settings.keep || 5;
   $('sPrinter').innerHTML = '<option value="">Ask Each Time</option>' + (settings.printers || []).map(x => `<option>${esc(x.name)}</option>`).join('');
   $('sPrinter').value = settings.printer || ''; $('sNotify').checked = settings.notify !== false;
-  $('sTower').value = settings.prime_tower || 'auto';
   fillDefaultAppSettings(); loadApps().then(() => { if (!$('settings').hidden) fillDefaultAppSettings(); });
   $('sProfInfo').textContent = (settings.printers || []).map(x => x.name).join(', ') || 'no printers listed';
   panel.hidden = false;
 }
 async function saveSettings() {
-  const body = { model: $('sModel').value, keep: Math.max(1, Math.min(50, +$('sKeep').value || 5)), printer: $('sPrinter').value, notify: $('sNotify').checked, prime_tower: $('sTower').value };
+  const body = { model: $('sModel').value, keep: Math.max(1, Math.min(50, +$('sKeep').value || 5)), printer: $('sPrinter').value, notify: $('sNotify').checked };
   const r = await postJSON('/api/settings', body);
   if (r.ok) { settings = r.settings; toast('Saved'); } else toast('Couldn\'t save settings');
 }
-for (const id of ['sModel', 'sKeep', 'sPrinter', 'sNotify', 'sTower']) $(id).onchange = saveSettings;
+for (const id of ['sModel', 'sKeep', 'sPrinter', 'sNotify']) $(id).onchange = saveSettings;
 $('sEditProf').onclick = () => openProfileForm('edit', activeProf);
 
 

@@ -317,10 +317,9 @@ def main() -> int:
         server.http_get = real_get
         server._update.update(t=0, v=None)
 
-        # --- Settings > Prime Tower: Automatic / Always / Never, anything else falls back to Automatic
-        check(call("POST", "/api/settings", {"prime_tower": "on"})[1]["settings"]["prime_tower"] == "on", "Prime Tower setting saves")
-        check(call("POST", "/api/settings", {"prime_tower": "sometimes"})[1]["settings"]["prime_tower"] == "auto",
-              "an unknown Prime Tower value means Automatic")
+        # --- the Print Setup form's prime tower choice reaches the build (On / Off; no form: the analysis decides)
+        check(server._tower_mode("Make x.stl print-ready.\n[Print setup: plate: P; prime tower: off]") == "off"
+              and server._tower_mode("Make x.stl print-ready.") == "auto", "the form's Prime tower choice reaches the build")
 
         # --- Print Plate: add parts (another version of a part swaps it), copies and purpose, never a part itself
         r = call("POST", "/api/plate/add?path=" + urllib.request.quote("hook/hook_v1.stl"))[1]

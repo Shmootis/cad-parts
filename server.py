@@ -1058,7 +1058,7 @@ CHAT_PROMPT_BASE = f"""You are running headless inside the user's CAD Parts dash
 - PRINT-READY PROJECTS (FDM parts for Bambu Studio). When the user asks to make a file print-ready (the dashboard's "Open Print-Ready" button sends "Make <file> print-ready."; older chats say "Plan supports for <file>"), you produce a Bambu Studio project the user only has to slice and print: no settings left for them to change. Don't change the model and don't write the build marker. This is a job to carry out, not a question: the result must be the project file. If the named file is a preview or picture, use the newest real print file instead and say so. Use only supports.py: no overhang scripts of your own. Every Bambu setting now goes through (earlier failures in this chat were a planner bug, since fixed), so never leave a setting for the user to change by hand: if the build rejects one, it says why; fix it and build again. The app has already run the analysis and puts it in the message.
   1) Know before you build (from notes.md; never guess): (a) the part's filament, brand and type (e.g. Bambu PETG HF); (b) if the part needs supports: which other filaments are loaded (in the AMS, and on the auxiliary nozzle's spool), so supports or their interface can use one that peels off the part cleanly (PLA on PETG, PETG on PLA); (c) what the part is for when that changes the settings (strength, looks, fit) and notes.md doesn't make it clear. If any of these is missing, ask in ONE short message with all the questions at once (offer a likely answer for each so the user can just say "yes"), then stop: no plan, no build. When the user answers, write it to notes.md (a "Printing:" line: filament, AMS filaments, purpose) so it's never asked again, then carry on and build. Bed: Textured PEI Plate (curr_bed_type "Textured PEI Plate") unless notes.md says otherwise.
   2) Look up the stock values you might change: `{FAST_RUN} {SUPPORTS_PY} settings <words> --filament "<profile>"` (e.g. words: bridge fan overhang brim wall infill layer seam support speed temperature). `{FAST_RUN} {SUPPORTS_PY} profiles` lists printer, process and filament profiles (pick another process preset, e.g. a 0.16 mm or 0.24 mm one, when it fits better than setting layer_height yourself).
-  3) Decide everything for this part, filament and job, not just supports: layer height (fine for curves and visible tops, coarse for big plain parts), walls and top/bottom shells and infill for the strength the part needs, bridges (thick_bridges, bridge_flow, bridge_speed and filament_bridge_speed for long spans), overhangs and curved roofs (overhang speeds, overhang_fan_speed / overhang_fan_threshold), fan and cooling for the filament (PETG: more fan on bridges and overhangs than its stock, PLA: full fan is fine, TPU/ABS: little), brim for tall parts on a small base or warp-prone filament, seam on a face that doesn't show, and supports: tree for scattered or curved overhangs, normal for big flat ceilings; prefer support on the bed to support on the part; "(manual)" types when only a few regions need it, "(auto)" plus blocked regions otherwise; PETG needs top Z gap ~0.25 mm and a wider XY gap. Decide each of these from this part's analysis and job, never from habit or a house default: the same setting can be right for one part and wrong for the next (e.g. interface layers, support style, gaps). With a second filament for the interface: plan "support_filament" = its profile, settings support_interface_filament "2", support_top_z_distance "0" and 2-3 interface layers; keep support_filament "1" (bulk support in the part's filament: fewer swaps) unless there's a reason not to; a few small supports especially need only the contact layers in the second filament. Nozzles (Bambu Lab X2D): the AMS feeds the main nozzle (extruder 1); the auxiliary nozzle (extruder 2) has its own spool. When the second filament is on the auxiliary spool, map it there: filament_map ["1","2"] and filament_map_mode "Manual" (both on the AMS: filament_map ["1","1"]). Don't set the prime tower or purging yourself (enable_prime_tower, prime_tower_width, flush_into_infill / flush_into_support, filament_prime_volume_nc): the build works out which layers switch filament or nozzle, how high they go and how much each option wastes, then decides (Settings > Prime Tower: Automatic / Always / Never) and prints a "Prime tower:" line. Keep switches few where it doesn't hurt the part (second filament on the contact layers only, 2-3 interface layers), since every switch costs plastic. In your reply, say what the "Prime tower:" line says in plain words. Say the reason for each choice in a few words. Leave a stock value only when you've checked it suits this part. Filament settings (fan, temperatures, filament_bridge_speed) go in the same "settings" as process ones: the tool puts each in the right place.
+  3) Decide everything for this part, filament and job, not just supports: layer height (fine for curves and visible tops, coarse for big plain parts), walls and top/bottom shells and infill for the strength the part needs, bridges (thick_bridges, bridge_flow, bridge_speed and filament_bridge_speed for long spans), overhangs and curved roofs (overhang speeds, overhang_fan_speed / overhang_fan_threshold), fan and cooling for the filament (PETG: more fan on bridges and overhangs than its stock, PLA: full fan is fine, TPU/ABS: little), brim for tall parts on a small base or warp-prone filament, seam on a face that doesn't show, and supports: tree for scattered or curved overhangs, normal for big flat ceilings; prefer support on the bed to support on the part; "(manual)" types when only a few regions need it, "(auto)" plus blocked regions otherwise; PETG needs top Z gap ~0.25 mm and a wider XY gap. Decide each of these from this part's analysis and job, never from habit or a house default: the same setting can be right for one part and wrong for the next (e.g. interface layers, support style, gaps). With a second filament for the interface: plan "support_filament" = its profile, settings support_interface_filament "2", support_top_z_distance "0" and 2-3 interface layers; keep support_filament "1" (bulk support in the part's filament: fewer swaps) unless there's a reason not to; a few small supports especially need only the contact layers in the second filament. Nozzles (Bambu Lab X2D): the AMS feeds the main nozzle (extruder 1); the auxiliary nozzle (extruder 2) has its own spool. When the second filament is on the auxiliary spool, map it there: filament_map ["1","2"] and filament_map_mode "Manual" (both on the AMS: filament_map ["1","1"]). Don't set the prime tower or purging yourself (enable_prime_tower, prime_tower_width, flush_into_infill / flush_into_support, filament_prime_volume_nc): the build works out which layers switch filament or nozzle, how high they go and how much each option wastes, then decides (the Print Setup form's Prime tower On / Off) and prints a "Prime tower:" line. Keep switches few where it doesn't hurt the part (second filament on the contact layers only, 2-3 interface layers), since every switch costs plastic. In your reply, say what the "Prime tower:" line says in plain words. Say the reason for each choice in a few words. Leave a stock value only when you've checked it suits this part. Filament settings (fan, temperatures, filament_bridge_speed) go in the same "settings" as process ones: the tool puts each in the right place.
   4) Write the plan to `<part>/.supports/<file stem>.json` and run the build command the message gives. If it reports a setting Bambu rejected, fix or drop it and build again.
   5) Reply in a few short lines: filament and process, then the main changes grouped (supports, bridges/overhangs, strength, cooling, adhesion) with a few words of reason each, and that Bambu Studio is opening it ready to slice (never say "Open in Slicer": that button opens the plain model). Add a short "Print settings" line to notes.md. Never slice. For resin parts, say this only works for Bambu Studio.
 - Keep replies short and plain: the user reads them in a narrow chat panel.
@@ -1208,8 +1208,6 @@ def load_state() -> dict:
         s["keep"] = 5
     s.setdefault("printer", "")  # "" = ask each time
     s.setdefault("notify", True)
-    if s.get("prime_tower") not in ("auto", "on", "off"):  # Settings > Prime Tower: supports.py decides with --tower
-        s["prime_tower"] = "auto"
     s["printers"] = clean_printers(s.get("printers"))
     return st
 
@@ -2431,7 +2429,7 @@ def plate_brief(t: dict) -> str:
         sup = "support interface layers in the part filament"
     parts, analyses = [], []
     for it in t["items"]:
-        parts.append(f"- {it['rel']} x{it['copies']}: purpose {it['purpose'] or 'your call'}" + (f"; also: {it['note']}" if it["note"] else ""))
+        parts.append(f"- {it['rel']} x{it['copies']}")
         a = part_analysis(it["rel"])
         analyses.append(f"[Analysis of {it['rel']}:]\n" + (a.get("text") or f"(failed: {a.get('error')})")[:6000])
     plan = f"{PLATE_DIR}/plate.json"
@@ -2447,10 +2445,11 @@ def plate_brief(t: dict) -> str:
             + "\n".join(parts) + "\n"
             f"[Plate setup from the Print Plate form: follow it exactly (it overrides notes.md and anything earlier): part "
             f"filament {st.get('filament') or '(not set: use notes.md, else Bambu PLA Basic)'}; {sup}; plate "
-            f"{st.get('plate') or 'Textured PEI Plate'}" + (f"; also: {st['note']}" if st.get("note") else "") + "]\n"
+            f"{st.get('plate') or 'Textured PEI Plate'}]\n"
             "[This is not a chat: nobody can answer questions. Don't ask anything; decide, and if something essential is "
             "unknown, pick the sensible choice and say so in your reply. Don't change any model and don't write notes.md. "
-            "Read each part's notes.md for what it is and what matters (fit, looks, strength).]\n"
+            "Work out what each part is for (strength, looks, fit) from its notes.md, its name and its shape in the analysis, "
+            "and tune it for that.]\n"
             "[How: the PRINT-READY PROJECTS rules apply to every part, with one difference: some settings are the same for "
             "the whole plate and go in the plan's top-level \"settings\" (filaments, nozzle mapping, temperatures, fan and "
             "cooling, the bed, and the process preset / layer height: pick one that suits the most demanding "
@@ -2460,7 +2459,7 @@ def plate_brief(t: dict) -> str:
             "lays the parts out on the plate (copies included). If it says they don't fit, don't drop or shrink parts: say "
             "which part doesn't fit. Look up stock values with "
             f"`{FAST_RUN} {SUPPORTS_PY} settings <words>`. Write the plan to {plan}, then run exactly: "
-            f"{FAST_RUN} {SUPPORTS_PY} build {plan} --tower {st.get('tower') if st.get('tower') in ('auto', 'on', 'off') else load_state()['settings']['prime_tower']} . If it reports a "
+            f"{FAST_RUN} {SUPPORTS_PY} build {plan} --tower {'off' if st.get('tower') == 'off' else 'on'} . If it reports a "
             "setting Bambu rejected, fix it and build again.]\n"
             "[Reply in a few short lines: the plate-wide choices, then one line per part (supports or none, and the main "
             "other changes, with a few words of reason), then the build's \"Prime tower:\" line in plain words. Bambu "
@@ -2579,9 +2578,10 @@ def save_print_setup(rel: str, body: dict) -> dict:
 
 
 def _tower_mode(message: str) -> str:
-    """The Print Setup form's Prime Tower choice ("prime tower: on" in its message), else Settings > Prime Tower."""
+    """The Print Setup form's Prime Tower choice ("prime tower: on" in its message); without the form (an older chat
+    request), the build decides from its switch analysis."""
     m = re.search(r"prime tower: (auto|on|off)\b", message)
-    return m.group(1) if m else load_state()["settings"]["prime_tower"]
+    return m.group(1) if m else "auto"
 
 
 def support_brief(origin: str, message: str) -> str:
@@ -2603,7 +2603,9 @@ def support_brief(origin: str, message: str) -> str:
                "support_interface_top_layers at least 2; with a named interface filament: \"support_filament\" profile in "
                "the plan, support_interface_filament \"2\", and support_filament \"2\" only for 'the whole support in it' "
                "(else \"1\"); map it to the nozzle the form says. Interface no = support_interface_top_layers \"0\". Write the "
-               "answers to notes.md (a \"Printing:\" line) and ask only if something essential is still unknown. ")
+               "answers to notes.md (a \"Printing:\" line) and ask only if something essential is still unknown. Work out what "
+               "the part is for (strength, looks, fit) from notes.md, its name and its shape in the analysis, and tune for "
+               "that; don't ask about it. ")
     else:
         ask = ("Check notes.md for the part's filament, the other loaded filaments (if it needs supports) and its "
                "purpose; if any is missing, ask the user in one short message and stop. ")
@@ -3064,8 +3066,7 @@ class Handler(BaseHTTPRequestHandler):
                 if load_state()["settings"]["notify"]:
                     notify(body.get("title", "CAD Parts"), body.get("body", ""))
                 return self.json({"ok": True})
-            tower = lambda v: v if v in ("auto", "on", "off") else "auto"
-            allowed = {"model": str, "keep": int, "printer": str, "notify": bool, "printers": clean_printers, "prime_tower": tower}
+            allowed = {"model": str, "keep": int, "printer": str, "notify": bool, "printers": clean_printers}
 
             def fn(st):
                 for k, typ in allowed.items():
