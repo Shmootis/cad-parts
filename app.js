@@ -606,13 +606,44 @@ const COLORS = [['', 'Default'], ['#f2f2ee', 'White'], ['#8a8d91', 'Grey'], ['#2
 const supportsPending = new Map(); // chat key -> {part, file} waiting for its plan
 const openSupports = (name, file) => post(`/api/open?app=bambu&path=${encodeURIComponent(name + '/' + file)}&supports=1`)
   .then(r => toast(r.ok ? 'Opening in Bambu Studio, ready to slice' : 'Bambu Studio: ' + (r.error || 'failed')));
-// Open Print-Ready shows Print Setup every time, filled in with the last answers: unchanged answers open the project
-// that's already built, changed ones rebuild it. The Print Setup button (and ⋯ > Print Setup…) only saves the answers.
-function planSupports() {
+// Open Print-Ready uses the part's Print Setup answers without asking: the project that's already built opens if it
+// was made with exactly those answers, otherwise Claude builds it with them. Only a part that has never been set up
+// gets the form first. The Print Setup button (and ⋯ > Print Setup…) is where the answers are changed.
+const SETUP_KEYS = ['filament', 'interface', 'interface_filament', 'where', 'whole_support', 'plate', 'tower'];
+const setupOf = sv => { // saved answers with the form's defaults filled in
+  const a = { interface: 'yes', where: 'aux', plate: 'Textured PEI Plate', ...Object.fromEntries(Object.entries(sv || {}).filter(([, v]) => v)) };
+  a.tower = a.tower === 'off' ? 'off' : 'on';
+  a.whole_support = a.interface_filament && a.whole_support === 'yes' ? 'yes' : 'no';
+  return Object.fromEntries(SETUP_KEYS.map(k => [k, a[k] || '']));
+};
+const sameSetup = (a, built) => !!built && SETUP_KEYS.every(k => (setupOf(a)[k] || '') === (setupOf(built)[k] || ''));
+const builtSetup = (r, f) => { // the answers the built project was made with (null: none, or not known)
+  const known = r.built || (r.saved && r.saved.filament ? r.saved : null);
+  return f.supports && known ? { ...known, ...(r.built_tower ? { tower: r.built_tower } : {}) } : null;
+};
+function buildPrintReady(name, f, a, noOverhangs) { // Claude makes the project with these answers; Bambu opens when it's built
+  postJSON('/api/printsetup?path=' + encodeURIComponent(name + '/' + f.file), { ...a, build: f.file });
+  const sup = noOverhangs ? 'no overhangs need support (skip supports unless you find a reason)'
+    : a.interface === 'no' ? 'supports without interface layers'
+    : `supports with interface layers in ${a.interface_filament ? a.interface_filament + (a.where === 'aux' ? ' (loaded on the auxiliary nozzle spool)' : ' (loaded in the AMS)') + (a.whole_support === 'yes' ? ' (the whole support in it)' : ' (contact layers only; the rest of the support in the part filament)') : 'the part filament'}`;
+  const lines = [`part filament: ${a.filament}`, sup, `plate: ${a.plate}`, `prime tower: ${a.tower}`];
+  supportsPending.set(chatKey(name), { part: name, file: f.file });
+  editChat.send(`Make ${f.file} print-ready.\n[Print setup: ${lines.join('; ')}]`);
+  renderOpenButtons(f);
+}
+async function planSupports() {
   $('pmenu').hidden = true;
   const p = sel && sel !== NEW && part(sel), f = p && allFiles(p).find(x => x.file === selFile);
   if (!f || f.ext !== '.stl') { toast('Pick an STL version first'); return; }
-  printSetup(p.name, f, 'open');
+  const name = p.name;
+  const r = await (await fetch('/api/printsetup?path=' + encodeURIComponent(name + '/' + f.file))).json().catch(() => ({ ok: false }));
+  if (!r.ok) { toast("Couldn't read the part: " + (r.error || 'failed')); return; }
+  if (!(r.saved && r.saved.filament)) { printSetup(name, f, 'open', r); return; } // never set up: ask once
+  const a = setupOf(r.saved);
+  if (sameSetup(a, builtSetup(r, f))) { openSupports(name, f.file); return; }
+  if (busy.has(chatKey(name))) { toast('Claude is still working on this part'); return; }
+  toast('Making it print-ready with your Print Setup…');
+  buildPrintReady(name, f, a, !!(r.summary && !r.summary.spots));
 }
 function openPrintSetup() {
   $('pmenu').hidden = true;
@@ -658,12 +689,12 @@ function filPicker(id, list, freq, value, same) {
 }
 const radio = (name, v) => document.querySelectorAll(`[name=${name}]`).forEach(i => { i.checked = i.value === v; });
 const radioVal = name => document.querySelector(`[name=${name}]:checked`)?.value;
-async function printSetup(name, f, mode = 'open') {
+async function printSetup(name, f, mode = 'open', pre = null) {
   const box = $('psetup'), rel = name + '/' + f.file;
   $('psErr').textContent = ''; $('psSup').hidden = false;
   $('psGo').textContent = mode === 'save' ? 'Save' : f.supports ? 'Open' : 'Build & Open';
   box.hidden = false;
-  const r = await (await fetch('/api/printsetup?path=' + encodeURIComponent(rel))).json().catch(() => ({ ok: false }));
+  const r = pre || await (await fetch('/api/printsetup?path=' + encodeURIComponent(rel))).json().catch(() => ({ ok: false }));
   if (box.hidden) return; // cancelled while loading
   if (!r.ok) { $('psErr').textContent = r.error || "Couldn't read the part"; return; }
   const sv = r.saved || {}, freq = r.frequent || [];
@@ -681,12 +712,9 @@ async function printSetup(name, f, mode = 'open') {
       plate: $('psPlate').value,
       tower: radioVal('psTower') || 'on' };
   };
-  // the answers this version's project was built with (older projects: the saved answers they were made from)
-  const builtWith = f.supports ? (r.built || sv) : null;
-  const unchanged = () => !!builtWith && Object.keys(gather()).every(k => (gather()[k] || '') === (builtWith[k] || '')
-    || (k === 'interface' && !builtWith[k] && gather()[k] === 'yes') || (k === 'where' && !builtWith[k] && gather()[k] === 'aux')
-    || (k === 'whole_support' && !builtWith[k] && gather()[k] === 'no')
-    || (k === 'tower' && builtWith[k] !== 'off' && gather()[k] === 'on'));
+  // the answers this version's project was built with (older projects: the saved answers, and the project's real tower)
+  const builtWith = builtSetup(r, f);
+  const unchanged = () => sameSetup(gather(), builtWith);
   const label = () => { $('psGo').textContent = mode === 'save' ? 'Save' : unchanged() ? 'Open' : f.supports ? 'Rebuild & Open' : 'Build & Open'; };
   const show = () => { const on = radioVal('psIf') === 'yes'; $('psIfBox').hidden = !on; $('psIfMore').hidden = !on || !$('psIfFil').dataset.value; label(); };
   document.querySelectorAll('[name=psIf]').forEach(i => { i.onchange = show; }); $('psIfFil').onchange = show; $('psFil').onchange = label;
@@ -708,15 +736,8 @@ async function printSetup(name, f, mode = 'open') {
       box.hidden = true; openSupports(name, f.file); return;
     }
     if (busy.has(chatKey(name))) { $('psErr').textContent = 'Claude is still working on this part'; return; }
-    postJSON('/api/printsetup?path=' + encodeURIComponent(rel), { ...a, build: f.file });
     box.hidden = true;
-    const sup = $('psSup').hidden ? 'no overhangs need support (skip supports unless you find a reason)'
-      : a.interface === 'no' ? 'supports without interface layers'
-      : `supports with interface layers in ${a.interface_filament ? a.interface_filament + (a.where === 'aux' ? ' (loaded on the auxiliary nozzle spool)' : ' (loaded in the AMS)') + (a.whole_support === 'yes' ? ' (the whole support in it)' : ' (contact layers only; the rest of the support in the part filament)') : 'the part filament'}`;
-    const lines = [`part filament: ${a.filament}`, sup, `plate: ${a.plate}`, `prime tower: ${a.tower}`];
-    supportsPending.set(chatKey(name), { part: name, file: f.file });
-    editChat.send(`Make ${f.file} print-ready.\n[Print setup: ${lines.join('; ')}]`);
-    renderOpenButtons(f);
+    buildPrintReady(name, f, a, $('psSup').hidden);
   };
 }
 async function supportsTurnEnded(k) { // a chat turn finished: open the project if one was waiting for it

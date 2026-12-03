@@ -2551,8 +2551,16 @@ def print_setup(rel: str) -> dict:
         saved = {}
     built = (saved.pop("built", None) or {}).get(p.name) if isinstance(saved, dict) else None
     frequent = frequent_filaments()
+    built_tower = None  # what the project that's already built really has (older ones predate the Prime tower choice)
+    sp = support_project(p)
+    if sp:
+        try:
+            with zipfile.ZipFile(sp) as z:
+                built_tower = "on" if str(json.loads(z.read("Metadata/project_settings.config")).get("enable_prime_tower")) == "1" else "off"
+        except (OSError, KeyError, ValueError, zipfile.BadZipFile):
+            pass
     a = part_analysis(rel)
-    return {"ok": True, "filaments": fils, "frequent": frequent, "plates": BED_TYPES, "saved": saved, "built": built,
+    return {"ok": True, "filaments": fils, "frequent": frequent, "plates": BED_TYPES, "saved": saved, "built": built, "built_tower": built_tower,
             "summary": a.get("summary"), "error": a.get("error")}
 
 

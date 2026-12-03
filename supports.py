@@ -697,8 +697,13 @@ def plan_tower(parts: list[tuple[dict, dict, dict]], fils: list[str], settings: 
     for a, o, st in parts:
         layers |= switch_layers(a, o, st, lh)
         sup2_any = sup2_any or str(_first(st.get("support_filament"), "0")) == "2"
-    if len(fils) < 2 or not layers:
-        return {"enable_prime_tower": "0"}, "Prime tower: none needed, nothing switches filament or nozzle."
+    if len(fils) < 2:
+        return {"enable_prime_tower": "0"}, "Prime tower: none needed, the print uses one filament."
+    if not layers and mode != "on":
+        return {"enable_prime_tower": "0"}, "Prime tower: none needed, no layer switches filament or nozzle."
+    if not layers:  # On was chosen: a small tower anyway (Bambu decides the switches when it slices)
+        return ({"enable_prime_tower": "1", "prime_tower_width": "15", "flush_into_infill": "1", "flush_into_support": "1"},
+                "Prime tower: ON as chosen, 15 mm wide (the analysis found no layers that switch, so it's the smallest size).")
     fmap = settings.get("filament_map") or []
     two_nozzles = isinstance(fmap, list) and len(fmap) > 1 and str(fmap[1]) != str(fmap[0])
     n = len(layers)
