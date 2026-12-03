@@ -1058,7 +1058,7 @@ CHAT_PROMPT_BASE = f"""You are running headless inside the user's CAD Parts dash
 - PRINT-READY PROJECTS (FDM parts for Bambu Studio). When the user asks to make a file print-ready (the dashboard's "Open Print-Ready" button sends "Make <file> print-ready."; older chats say "Plan supports for <file>"), you produce a Bambu Studio project the user only has to slice and print: no settings left for them to change. Don't change the model and don't write the build marker. This is a job to carry out, not a question: the result must be the project file. If the named file is a preview or picture, use the newest real print file instead and say so. Use only supports.py: no overhang scripts of your own. Every Bambu setting now goes through (earlier failures in this chat were a planner bug, since fixed), so never leave a setting for the user to change by hand: if the build rejects one, it says why; fix it and build again. The app has already run the analysis and puts it in the message.
   1) Know before you build (from notes.md; never guess): (a) the part's filament, brand and type (e.g. Bambu PETG HF); (b) if the part needs supports: which other filaments are loaded (in the AMS, and on the auxiliary nozzle's spool), so supports or their interface can use one that peels off the part cleanly (PLA on PETG, PETG on PLA); (c) what the part is for when that changes the settings (strength, looks, fit) and notes.md doesn't make it clear. If any of these is missing, ask in ONE short message with all the questions at once (offer a likely answer for each so the user can just say "yes"), then stop: no plan, no build. When the user answers, write it to notes.md (a "Printing:" line: filament, AMS filaments, purpose) so it's never asked again, then carry on and build. Bed: Textured PEI Plate (curr_bed_type "Textured PEI Plate") unless notes.md says otherwise.
   2) Look up the stock values you might change: `{FAST_RUN} {SUPPORTS_PY} settings <words> --filament "<profile>"` (e.g. words: bridge fan overhang brim wall infill layer seam support speed temperature). `{FAST_RUN} {SUPPORTS_PY} profiles` lists printer, process and filament profiles (pick another process preset, e.g. a 0.16 mm or 0.24 mm one, when it fits better than setting layer_height yourself).
-  3) Decide everything for this part, filament and job, not just supports: layer height (fine for curves and visible tops, coarse for big plain parts), walls and top/bottom shells and infill for the strength the part needs, bridges (thick_bridges, bridge_flow, bridge_speed and filament_bridge_speed for long spans), overhangs and curved roofs (overhang speeds, overhang_fan_speed / overhang_fan_threshold), fan and cooling for the filament (PETG: more fan on bridges and overhangs than its stock, PLA: full fan is fine, TPU/ABS: little), brim for tall parts on a small base or warp-prone filament, seam on a face that doesn't show, and supports: tree for scattered or curved overhangs, normal for big flat ceilings; prefer support on the bed to support on the part; "(manual)" types when only a few regions need it, "(auto)" plus blocked regions otherwise; PETG needs top Z gap ~0.25 mm and a wider XY gap. Decide each of these from this part's analysis and job, never from habit or a house default: the same setting can be right for one part and wrong for the next (e.g. interface layers, support style, gaps). With a second filament for the interface: plan "support_filament" = its profile, settings support_interface_filament "2", support_top_z_distance "0" and 2-3 interface layers; keep support_filament "1" (bulk support in the part's filament: fewer swaps) unless there's a reason not to; a few small supports especially need only the contact layers in the second filament. Nozzles (Bambu Lab X2D): the AMS feeds the main nozzle (extruder 1); the auxiliary nozzle (extruder 2) has its own spool. When the second filament is on the auxiliary spool, map it there: filament_map ["1","2"] and filament_map_mode "Manual" (both on the AMS: filament_map ["1","1"]). When the second filament only makes the contact layers of a few small supports, skip the prime tower: enable_prime_tower "0", and raise that filament's filament_prime_volume_nc (e.g. ["60","120"]) so the nozzle that just switched in primes well (the purge goes down the chute; leftovers go into the support since flush_into_support is on). With a lot of support, or swaps on many layers, keep the tower. Say the reason for each choice in a few words. Leave a stock value only when you've checked it suits this part. Filament settings (fan, temperatures, filament_bridge_speed) go in the same "settings" as process ones: the tool puts each in the right place.
+  3) Decide everything for this part, filament and job, not just supports: layer height (fine for curves and visible tops, coarse for big plain parts), walls and top/bottom shells and infill for the strength the part needs, bridges (thick_bridges, bridge_flow, bridge_speed and filament_bridge_speed for long spans), overhangs and curved roofs (overhang speeds, overhang_fan_speed / overhang_fan_threshold), fan and cooling for the filament (PETG: more fan on bridges and overhangs than its stock, PLA: full fan is fine, TPU/ABS: little), brim for tall parts on a small base or warp-prone filament, seam on a face that doesn't show, and supports: tree for scattered or curved overhangs, normal for big flat ceilings; prefer support on the bed to support on the part; "(manual)" types when only a few regions need it, "(auto)" plus blocked regions otherwise; PETG needs top Z gap ~0.25 mm and a wider XY gap. Decide each of these from this part's analysis and job, never from habit or a house default: the same setting can be right for one part and wrong for the next (e.g. interface layers, support style, gaps). With a second filament for the interface: plan "support_filament" = its profile, settings support_interface_filament "2", support_top_z_distance "0" and 2-3 interface layers; keep support_filament "1" (bulk support in the part's filament: fewer swaps) unless there's a reason not to; a few small supports especially need only the contact layers in the second filament. Nozzles (Bambu Lab X2D): the AMS feeds the main nozzle (extruder 1); the auxiliary nozzle (extruder 2) has its own spool. When the second filament is on the auxiliary spool, map it there: filament_map ["1","2"] and filament_map_mode "Manual" (both on the AMS: filament_map ["1","1"]). Don't set the prime tower or purging yourself (enable_prime_tower, prime_tower_width, flush_into_infill / flush_into_support, filament_prime_volume_nc): the build works out which layers switch filament or nozzle, how high they go and how much each option wastes, then decides (Settings > Prime Tower: Automatic / Always / Never) and prints a "Prime tower:" line. Keep switches few where it doesn't hurt the part (second filament on the contact layers only, 2-3 interface layers), since every switch costs plastic. In your reply, say what the "Prime tower:" line says in plain words. Say the reason for each choice in a few words. Leave a stock value only when you've checked it suits this part. Filament settings (fan, temperatures, filament_bridge_speed) go in the same "settings" as process ones: the tool puts each in the right place.
   4) Write the plan to `<part>/.supports/<file stem>.json` and run the build command the message gives. If it reports a setting Bambu rejected, fix or drop it and build again.
   5) Reply in a few short lines: filament and process, then the main changes grouped (supports, bridges/overhangs, strength, cooling, adhesion) with a few words of reason each, and that Bambu Studio is opening it ready to slice (never say "Open in Slicer": that button opens the plain model). Add a short "Print settings" line to notes.md. Never slice. For resin parts, say this only works for Bambu Studio.
 - Keep replies short and plain: the user reads them in a narrow chat panel.
@@ -1208,6 +1208,8 @@ def load_state() -> dict:
         s["keep"] = 5
     s.setdefault("printer", "")  # "" = ask each time
     s.setdefault("notify", True)
+    if s.get("prime_tower") not in ("auto", "on", "off"):  # Settings > Prime Tower: supports.py decides with --tower
+        s["prime_tower"] = "auto"
     s["printers"] = clean_printers(s.get("printers"))
     return st
 
@@ -2299,11 +2301,8 @@ def part_analysis(rel: str) -> dict:
 BED_TYPES = ["Textured PEI Plate", "High Temp Plate", "Cool Plate", "Engineering Plate"]
 
 
-def print_setup(rel: str) -> dict:
-    """What the Print Setup form needs: the printer's stock filaments, this part's saved answers, the analysis."""
-    p = safe_path(rel)
-    if not p or not p.is_file():
-        return {"ok": False, "error": "not a model in your parts folder"}
+def bambu_filaments() -> list[str]:
+    """The printer's stock Bambu filament profiles (what the Print Setup pickers list)."""
     fdir = Path(os.environ.get("APPDATA", "")) / "BambuStudio" / "system" / "BBL" / "filament"
     fils = []
     for f in sorted(fdir.glob("*@BBL X2D 0.4 nozzle.json")):
@@ -2312,21 +2311,247 @@ def print_setup(rel: str) -> dict:
                 fils.append(f.stem)
         except (OSError, ValueError):
             pass
+    return fils
+
+
+def frequent_filaments() -> list[str]:
+    """Filaments picked most in every part's Print Setup and the Print Plate: what you actually print with."""
+    counts: dict = {}
+    for sf in [*ROOT.glob(f"*/{SUPPORT_DIR}/setup.json"), ROOT / PLATE_DIR / "tray.json"]:
+        try:
+            st = json.loads(sf.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        st = st.get("setup", st) if isinstance(st, dict) else {}
+        for k in ("filament", "interface_filament"):
+            if st.get(k):
+                counts[st[k]] = counts.get(st[k], 0) + 1
+    return sorted(counts, key=lambda n: -counts[n])[:6]
+
+
+# ---------------------------------------------------------------- Print Plate: several parts in one Bambu project
+# <parts folder>/.plates/tray.json  {"items": [{"rel", "copies", "purpose", "note"}], "setup": {...}, "built": {...}}
+# .plates/plate.json is Claude's plan, .plates/plate.3mf the project (supports.py build, "objects" plan).
+PLATE_DIR = ".plates"
+PLATE_KEY = ".plate"  # its Claude run counts as one of the chats (MAX_CHATS) and can be stopped
+PLATE_SETUP_KEYS = ("filament", "interface", "interface_filament", "where", "whole_support", "plate", "note")
+PURPOSES = ("", "strength", "looks", "fit", "speed")
+
+
+def _tray_path() -> Path:
+    return ROOT / PLATE_DIR / "tray.json"
+
+
+def load_tray() -> dict:
+    try:
+        t = json.loads(_tray_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        t = {}
+    t = t if isinstance(t, dict) else {}
+    items = []
+    for it in t.get("items") or []:
+        if isinstance(it, dict) and isinstance(it.get("rel"), str):
+            items.append({"rel": it["rel"], "copies": max(1, min(20, int(it.get("copies") or 1))),
+                          "purpose": it.get("purpose") if it.get("purpose") in PURPOSES else "",
+                          "note": str(it.get("note") or "")[:300]})
+    setup = {k: str((t.get("setup") or {}).get(k, ""))[:400] for k in PLATE_SETUP_KEYS}
+    return {"items": items, "setup": setup, "built": t.get("built") if isinstance(t.get("built"), dict) else None}
+
+
+def save_tray(t: dict) -> None:
+    d = ROOT / PLATE_DIR
+    d.mkdir(exist_ok=True)
+    _set_hidden(d)
+    tmp = _tray_path().with_suffix(".tmp")
+    tmp.write_text(json.dumps(t, indent=1), encoding="utf-8")
+    _replace(tmp, _tray_path(), "the print plate")
+
+
+def plate_info() -> dict:
+    """What the Print Plate panel shows."""
+    t = load_tray()
+    items = []
+    for it in t["items"]:
+        p = safe_path(it["rel"])
+        ok = bool(p and p.is_file() and p.suffix.lower() == ".stl")
+        items.append({**it, "part": it["rel"].split("/")[0], "file": it["rel"].split("/")[-1], "exists": ok,
+                      "mtime": p.stat().st_mtime if ok else 0})
+    proj = ROOT / PLATE_DIR / "plate.3mf"
+    # the project is current if it was built from exactly these parts and answers, and no model changed since
+    snap = {"items": t["items"], "setup": t["setup"]}
+    fresh = bool(t["built"] == snap and proj.is_file()
+                 and all(i["exists"] and i["mtime"] <= proj.stat().st_mtime + 1 for i in items))
+    return {"ok": True, "items": items, "setup": t["setup"], "project": proj.is_file(), "current": fresh,
+            "filaments": bambu_filaments(), "frequent": frequent_filaments(), "plates": BED_TYPES,
+            "job": _jobs.get("plate") or {}}
+
+
+def plate_update(body: dict) -> dict:
+    """Save the panel: the parts (order, copies, purpose, note) and the shared answers."""
+    t = load_tray()
+    if isinstance(body.get("items"), list):
+        t["items"] = [{"rel": str(i.get("rel")), "copies": max(1, min(20, int(i.get("copies") or 1))),
+                       "purpose": i.get("purpose") if i.get("purpose") in PURPOSES else "",
+                       "note": str(i.get("note") or "")[:300]}
+                      for i in body["items"] if isinstance(i, dict) and safe_path(str(i.get("rel") or ""))]
+    if isinstance(body.get("setup"), dict):
+        t["setup"] = {k: str(body["setup"].get(k, ""))[:400] for k in PLATE_SETUP_KEYS}
+    save_tray(t)
+    return plate_info()
+
+
+def plate_add(rel: str) -> dict:
+    """Add a part's version to the plate (a part is on the plate once: adding another version swaps it)."""
+    p = safe_path(rel)
+    if not p or not p.is_file() or p.suffix.lower() != ".stl":
+        return {"ok": False, "error": "only STL versions can go on a plate"}
+    t = load_tray()
+    part_name = rel.split("/")[0]
+    for it in t["items"]:
+        if it["rel"].split("/")[0] == part_name:
+            it["rel"] = rel
+            break
+    else:
+        t["items"].append({"rel": rel, "copies": 1, "purpose": "", "note": ""})
+    save_tray(t)
+    return {**plate_info(), "count": len(t["items"])}
+
+
+def plate_brief(t: dict) -> str:
+    """The message for the plate's Claude run: the parts, the form's answers, each part's analysis, the plan format."""
+    st = t["setup"]
+    if st.get("interface") == "no":
+        sup = "supports without interface layers"
+    elif st.get("interface_filament"):
+        sup = (f"support interface layers in {st['interface_filament']} ("
+               + ("loaded on the auxiliary nozzle spool" if st.get("where", "aux") == "aux" else "loaded in the AMS") + "; "
+               + ("the whole support in it" if st.get("whole_support") == "yes" else "contact layers only, the rest in the part filament")
+               + ")")
+    else:
+        sup = "support interface layers in the part filament"
+    parts, analyses = [], []
+    for it in t["items"]:
+        parts.append(f"- {it['rel']} x{it['copies']}: purpose {it['purpose'] or 'your call'}" + (f"; also: {it['note']}" if it["note"] else ""))
+        a = part_analysis(it["rel"])
+        analyses.append(f"[Analysis of {it['rel']}:]\n" + (a.get("text") or f"(failed: {a.get('error')})")[:6000])
+    plan = f"{PLATE_DIR}/plate.json"
+    fmt = json.dumps({
+        "name": "plate", "filament": "Bambu PETG HF @BBL X2D 0.4 nozzle", "process": "0.20mm Standard @BBL X2D",
+        "support_filament": "(optional) Bambu PLA Basic @BBL X2D 0.4 nozzle",
+        "settings": {"curr_bed_type": "Textured PEI Plate", "overhang_fan_speed": "100"},
+        "objects": [{"stl": t["items"][0]["rel"] if t["items"] else "part/part_v1.stl", "angle": 45, "copies": 1,
+                     "settings": {"enable_support": "1", "support_type": "tree(manual)", "wall_loops": "3"},
+                     "enforce": [1], "block": []}],
+        "why": "one or two sentences"})
+    return ("[Print Plate] Make ONE print-ready Bambu Studio project that prints these parts together on one plate:\n"
+            + "\n".join(parts) + "\n"
+            f"[Plate setup from the Print Plate form: follow it exactly (it overrides notes.md and anything earlier): part "
+            f"filament {st.get('filament') or '(not set: use notes.md, else Bambu PLA Basic)'}; {sup}; plate "
+            f"{st.get('plate') or 'Textured PEI Plate'}" + (f"; also: {st['note']}" if st.get("note") else "") + "]\n"
+            "[This is not a chat: nobody can answer questions. Don't ask anything; decide, and if something essential is "
+            "unknown, pick the sensible choice and say so in your reply. Don't change any model and don't write notes.md. "
+            "Read each part's notes.md for what it is and what matters (fit, looks, strength).]\n"
+            "[How: the PRINT-READY PROJECTS rules apply to every part, with one difference: some settings are the same for "
+            "the whole plate and go in the plan's top-level \"settings\" (filaments, nozzle mapping, temperatures, fan and "
+            "cooling, the bed, and the process preset / layer height: pick one that suits the most demanding "
+            "part); each part's own choices (supports: enable_support, support_type and its gaps, painted enforce/block "
+            "regions; walls, top/bottom shells, infill, brim, seam) go in that part's object \"settings\". Decide each part "
+            "separately from its own analysis and purpose: a part that needs no support gets enable_support \"0\". The tool "
+            "lays the parts out on the plate (copies included). If it says they don't fit, don't drop or shrink parts: say "
+            "which part doesn't fit. Look up stock values with "
+            f"`{FAST_RUN} {SUPPORTS_PY} settings <words>`. Write the plan to {plan}, then run exactly: "
+            f"{FAST_RUN} {SUPPORTS_PY} build {plan} --tower {load_state()['settings']['prime_tower']} . If it reports a "
+            "setting Bambu rejected, fix it and build again.]\n"
+            "[Reply in a few short lines: the plate-wide choices, then one line per part (supports or none, and the main "
+            "other changes, with a few words of reason), then the build's \"Prime tower:\" line in plain words. Bambu "
+            "Studio opens by itself. Never slice.]\n"
+            f"[Plan format: {fmt}]\n\n" + "\n\n".join(analyses))
+
+
+def _plate_run(snap: dict) -> None:
+    """Claude plans the plate in the background (no chat); the project opens in Bambu Studio when it's built."""
+    start = time.time()
+    out = ROOT / PLATE_DIR / "plate.3mf"
+    texts: list[str] = []
+
+    def emit(ev):
+        if ev.get("t") == "text":
+            texts.append(ev["text"])
+        elif ev.get("t") == "tool":
+            _job("plate", step=ev["text"][:120])
+        elif ev.get("t") == "error":
+            texts.append("Error: " + ev["text"])
+    try:
+        claude = find_claude()
+        if not claude:
+            raise OSError("Claude Code isn't installed. Open Settings → Check Setup.")
+        _job("plate", step="Looking at the parts…")
+        prompt = plate_brief(snap)
+        args = [claude, "-p", "--output-format", "stream-json", "--verbose",
+                "--permission-mode", "acceptEdits", "--allowedTools", *ALLOWED_TOOLS,
+                "--strict-mcp-config", "--mcp-config", str(MCP_NONE), "--tools", CHAT_TOOLS,
+                "--append-system-prompt", chat_prompt()]
+        model = load_state()["settings"]["model"]
+        if model:
+            args += ["--model", model]
+        bash = find_git_bash()
+        if bash:
+            os.environ["CLAUDE_CODE_GIT_BASH_PATH"] = bash
+        _job("plate", step="Claude is planning the plate…")
+        proc, errs, _ = _start_turn(args, prompt, emit, key=PLATE_KEY)
+        reply = "\n\n".join(x for x in texts if x.strip()).strip()
+        if proc is None or not (out.is_file() and out.stat().st_mtime >= start - 1):
+            stopped = proc is not None and proc.returncode and not texts
+            raise OSError("Stopped." if stopped else (reply or "".join(errs or []).strip()[-400:] or "No project was built."))
+        t = load_tray()
+        t["built"] = snap
+        save_tray(t)
+        r = open_with("bambu", f"{PLATE_DIR}/plate.3mf")
+        _job("plate", state="done", step="", text=reply, opened=r.get("ok"), open_error=r.get("error", ""))
+    finally:
+        with _chats_lock:
+            _chats.pop(PLATE_KEY, None)
+
+
+def plate_build() -> dict:
+    t = load_tray()
+    if not t["items"]:
+        return {"ok": False, "error": "the plate is empty"}
+    missing = [i["rel"] for i in t["items"] if not (safe_path(i["rel"]) and safe_path(i["rel"]).is_file())]
+    if missing:
+        return {"ok": False, "error": "these parts aren't there any more: " + ", ".join(missing)}
+    with _chats_lock:
+        if PLATE_KEY in _chats:
+            return {"ok": False, "error": "the plate is already being planned"}
+        if len(_chats) >= MAX_CHATS:
+            return {"ok": False, "error": f"{MAX_CHATS} chats are already running: wait for one to finish"}
+        _chats[PLATE_KEY] = None
+    _jobs.pop("plate", None)
+    _job("plate", state="running", step="Starting…", error="", text="")
+    threading.Thread(target=_run_job, args=("plate", lambda: _plate_run({"items": t["items"], "setup": t["setup"]})),
+                     daemon=True).start()
+    return {"ok": True}
+
+
+def plate_stop() -> dict:
+    proc = _chats.get(PLATE_KEY)
+    if proc and proc.poll() is None:
+        _kill_tree(proc)
+    return {"ok": True}
+
+
+def print_setup(rel: str) -> dict:
+    """What the Print Setup form needs: the printer's stock filaments, this part's saved answers, the analysis."""
+    p = safe_path(rel)
+    if not p or not p.is_file():
+        return {"ok": False, "error": "not a model in your parts folder"}
+    fils = bambu_filaments()
     try:
         saved = json.loads((p.parent / SUPPORT_DIR / "setup.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         saved = {}
     built = (saved.pop("built", None) or {}).get(p.name) if isinstance(saved, dict) else None
-    counts: dict = {}
-    for sf in ROOT.glob(f"*/{SUPPORT_DIR}/setup.json"):  # every part's answers: what you actually print with
-        try:
-            s = json.loads(sf.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        for k in ("filament", "interface_filament"):
-            if s.get(k):
-                counts[s[k]] = counts.get(s[k], 0) + 1
-    frequent = sorted(counts, key=lambda n: -counts[n])[:6]
+    frequent = frequent_filaments()
     a = part_analysis(rel)
     return {"ok": True, "filaments": fils, "frequent": frequent, "plates": BED_TYPES, "saved": saved, "built": built,
             "summary": a.get("summary"), "error": a.get("error")}
@@ -2385,7 +2610,7 @@ def support_brief(origin: str, message: str) -> str:
             f"anything earlier in this chat about a setting failing or having to be set by hand is out of date, so put it in "
             f"the plan; the user must not have to change anything. In your reply, the button is \"Open Print-Ready\" (never "
             f"\"Open in Slicer\") and Bambu Studio opens by itself. Write the plan to {plan}, then run exactly: "
-            f"{FAST_RUN} {SUPPORTS_PY} build {plan} ]\n[Plan format: " + json.dumps({
+            f"{FAST_RUN} {SUPPORTS_PY} build {plan} --tower {load_state()['settings']['prime_tower']} ]\n[Plan format: " + json.dumps({
                 "stl": rel, "angle": 45, "filament": "Bambu PETG HF @BBL X2D 0.4 nozzle",
                 "process": "0.20mm Standard @BBL X2D", "support_filament": "(optional) Bambu PLA Basic @BBL X2D 0.4 nozzle", "settings": {"enable_support": "1", "support_type": "tree(manual)",
                 "thick_bridges": "1", "overhang_fan_speed": "100", "curr_bed_type": "Textured PEI Plate"},
@@ -2700,6 +2925,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.json({"ok": True})
         if u.path == "/api/printsetup":
             return self.json(print_setup(parse_qs(u.query).get("path", [""])[0]))
+        if u.path == "/api/plate":
+            return self.json(plate_info())
         if u.path == "/api/parts":
             return self.json(scan())
         if u.path == "/api/trash":
@@ -2831,7 +3058,8 @@ class Handler(BaseHTTPRequestHandler):
                 if load_state()["settings"]["notify"]:
                     notify(body.get("title", "CAD Parts"), body.get("body", ""))
                 return self.json({"ok": True})
-            allowed = {"model": str, "keep": int, "printer": str, "notify": bool, "printers": clean_printers}
+            tower = lambda v: v if v in ("auto", "on", "off") else "auto"
+            allowed = {"model": str, "keep": int, "printer": str, "notify": bool, "printers": clean_printers, "prime_tower": tower}
 
             def fn(st):
                 for k, typ in allowed.items():
@@ -2869,6 +3097,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.json({"ok": True})
         if u.path == "/api/printsetup":
             return self.json(save_print_setup(q.get("path", [""])[0], self.body_json() or {}))
+        if u.path == "/api/plate":
+            return self.json(plate_update(self.body_json() or {}))
+        if u.path == "/api/plate/add":
+            return self.json(plate_add(q.get("path", [""])[0]))
+        if u.path == "/api/plate/build":
+            return self.json(plate_build())
+        if u.path == "/api/plate/stop":
+            return self.json(plate_stop())
+        if u.path == "/api/plate/open":
+            return self.json(open_with("bambu", f"{PLATE_DIR}/plate.3mf"))
         if u.path == "/api/dictate":
             return self.json(dictate(q.get("what", [""])[0]))
         if u.path == "/api/quit":

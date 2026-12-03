@@ -80,6 +80,31 @@ body.resizing canvas{pointer-events:none}
 .newbtn{background:var(--good);border-color:var(--good);color:#fff;padding:6px 14px;border-radius:9px;font-weight:500;
   box-shadow:0 1px 2px rgba(0,0,0,.35);-webkit-font-smoothing:auto}
 .newbtn:hover{background:#13b813;border-color:#13b813}
+/* Print Plate: header button (only when something is on the plate) and its panel */
+.platebtn{display:flex;align-items:center;gap:7px;padding:6px 12px;border-radius:9px;font-size:13px}
+.platebtn svg{color:#6fd486}
+.platen{min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:rgba(63,163,77,.25);color:#cdebd3;font-size:11.5px;
+  display:inline-grid;place-items:center;font-weight:600}
+.plbox{width:min(560px,100%)}
+.plitems{display:flex;flex-direction:column;gap:6px}
+.plrow{display:flex;align-items:center;gap:10px;border:1px solid var(--line);border-radius:10px;padding:7px 8px 7px 12px;background:var(--bg)}
+.plrow.missing{border-color:#6b3434}
+.plname{flex:1;min-width:0;display:flex;flex-direction:column}
+.plname b{font-size:13.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.plname small{font-size:11.5px;color:var(--muted)}
+.plrow.missing .plname small{color:#f0a0a0}
+.plcopies{display:flex;align-items:center;gap:2px;font-size:13px}
+.plcopies button{width:24px;height:24px;padding:0;border-radius:6px;line-height:1}
+.plcopies b{min-width:24px;text-align:center;font-weight:600}
+.plrow select{background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:7px;padding:4px 6px;font:inherit;font-size:12.5px}
+.plrow .plx{width:26px;height:26px;padding:0;border:none;background:none;color:var(--muted);font-size:16px}
+.plrow .plx:hover{color:#f0a0a0}
+.plempty{color:var(--muted);font-size:13px;padding:6px 2px}
+.plstatus{font-size:13px;line-height:1.45;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:9px 11px;white-space:pre-wrap;max-height:220px;overflow:auto}
+.plstatus.plmd{white-space:normal}
+.plstatus.plmd p{margin:0 0 6px}.plstatus.plmd ul{margin:4px 0;padding-left:18px}
+.plstatus.busy{display:flex;gap:9px;align-items:center;white-space:normal}
+.plstatus .sspin{width:12px;height:12px;border-radius:50%;border:2px solid #3a4a60;border-top-color:#6aa8f5;animation:spin .9s linear infinite;flex:none}
 /* Settings and Recycle Bin: drop-down panels under the header (opened from the profile menu) */
 .trashpanel{position:absolute;right:16px;top:52px;z-index:40;width:400px;max-height:min(70vh,560px);display:flex;flex-direction:column;
   background:#1c1c1b;border:1px solid #3a3a37;border-radius:12px;box-shadow:0 16px 40px rgba(0,0,0,.55)}

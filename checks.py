@@ -317,6 +317,30 @@ def main() -> int:
         server.http_get = real_get
         server._update.update(t=0, v=None)
 
+        # --- Settings > Prime Tower: Automatic / Always / Never, anything else falls back to Automatic
+        check(call("POST", "/api/settings", {"prime_tower": "on"})[1]["settings"]["prime_tower"] == "on", "Prime Tower setting saves")
+        check(call("POST", "/api/settings", {"prime_tower": "sometimes"})[1]["settings"]["prime_tower"] == "auto",
+              "an unknown Prime Tower value means Automatic")
+
+        # --- Print Plate: add parts (another version of a part swaps it), copies and purpose, never a part itself
+        r = call("POST", "/api/plate/add?path=" + urllib.request.quote("hook/hook_v1.stl"))[1]
+        r = call("POST", "/api/plate/add?path=" + urllib.request.quote("block/block_v1.stl"))[1]
+        check(r.get("ok") and r.get("count") == 2, "parts go on the Print Plate", r.get("error"))
+        r = call("POST", "/api/plate/add?path=" + urllib.request.quote("block/block_v2_rounded.stl"))[1]
+        rels = [i["rel"] for i in r.get("items", [])]
+        check(r.get("count") == 2 and "block/block_v2_rounded.stl" in rels and "block/block_v1.stl" not in rels,
+              "another version of the same part swaps it on the plate", rels)
+        check(not call("POST", "/api/plate/add?path=" + urllib.request.quote("../outside.stl"))[1].get("ok"),
+              "only STLs in the parts folder go on the plate")
+        r = call("POST", "/api/plate", {"items": [{"rel": "hook/hook_v1.stl", "copies": 3, "purpose": "fit"}],
+                                         "setup": {"filament": "Bambu PLA Basic @BBL X2D 0.4 nozzle", "interface": "no"}})[1]
+        check(r.get("items") and r["items"][0]["copies"] == 3 and r["items"][0]["purpose"] == "fit"
+              and r["setup"]["filament"].startswith("Bambu PLA") and not r["current"], "the plate keeps copies, purpose and setup")
+        check(".plates" not in parts(), "the plate isn't listed as a part")
+        call("POST", "/api/plate", {"items": []})
+        check(not call("POST", "/api/plate/build")[1].get("ok"), "an empty plate isn't built")
+        check(call("GET", "/api/plate", token=False)[0] == 403, "the plate needs the key")
+
         # --- the installer's /api/quit (no Origin, no key) still stops the server
         check(call("POST", "/api/quit", token=False)[0] == 200, "quit works for the installer")
     finally:

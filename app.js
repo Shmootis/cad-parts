@@ -594,6 +594,7 @@ $('pmenu').onclick = e => {
   $('pmenu').hidden = true;
   if (b.dataset.a === 'dup') duplicatePart();
   if (b.dataset.a === 'psetup') openPrintSetup();
+  if (b.dataset.a === 'plate') addToPlate();
   else if (b.dataset.a === 'delete' && sel && sel !== NEW) deleteItem(sel);
 };
 // The colour a part's model is shown in (viewer and picture only: the files have no colour). '' = the default grey.
@@ -768,6 +769,129 @@ async function removeCategory(cat) {
   } });
 }
 document.addEventListener('click', e => { if (!$('pmenu').hidden && !$('pmenu').contains(e.target)) $('pmenu').hidden = true; });
+
+// ---------- Print Plate: several parts printed together, planned in one go, one Bambu project ----------
+// Add parts with ⋯ > Add to Print Plate; the header's Print Plate button opens the panel: the parts (copies, what
+// each is for), one shared setup (filament, interface, plate), then Build & Open. Claude plans every part's supports
+// and settings in the background (no chat), supports.py lays them out on one plate, and Bambu Studio opens it.
+let plate = null, platePoll = null, plateSave = null;
+const PURPOSE = [['', 'Claude Decides'], ['strength', 'Strength'], ['looks', 'Looks'], ['fit', 'Accurate Fit'], ['speed', 'Fast']];
+const verLabel = f => { const m = f.match(/_v(\d+)(?:_(.+))?\.stl$/i); return m ? 'v' + m[1] + (m[2] ? ' · ' + m[2].replace(/-/g, ' ') : '') : f; };
+function plateBadge(n) { $('bPlate').hidden = !n; $('plateN').textContent = n || ''; }
+async function plateLoad() {
+  const r = await (await fetch('/api/plate', { cache: 'no-store' })).json().catch(() => null);
+  if (r && r.ok) { plate = r; plateBadge(r.items.length); if (r.job && r.job.state === 'running') watchPlate(); }
+  return r && r.ok ? r : null;
+}
+async function addToPlate() {
+  $('pmenu').hidden = true;
+  const p = sel && sel !== NEW && part(sel), f = p && allFiles(p).find(x => x.file === selFile);
+  if (!f || f.ext !== '.stl') { toast('Pick an STL version first'); return; }
+  const r = await post('/api/plate/add?path=' + encodeURIComponent(p.name + '/' + f.file));
+  if (!r.ok) { toast("Couldn't add it: " + (r.error || 'failed')); return; }
+  plate = r; plateBadge(r.count);
+  toast(`${tc(pretty(p.name))} is on the Print Plate (${r.count} part${r.count === 1 ? '' : 's'})`);
+}
+const plateForm = () => ({
+  items: [...$('plItems').querySelectorAll('.plrow')].map(row => ({ rel: row.dataset.rel, copies: +row.querySelector('.plcopies b').textContent,
+    purpose: row.querySelector('select').value, note: row.dataset.note || '' })),
+  setup: { filament: $('plFil').dataset.value || '', interface: radioVal('plIf') || 'yes', interface_filament: $('plIfFil').dataset.value || '',
+    where: radioVal('plWhere') || 'aux', whole_support: $('plIfFil').dataset.value && radioVal('plAll') === 'yes' ? 'yes' : 'no',
+    plate: $('plPlate').value, note: $('plNote').value.trim() } });
+function plateRows() {
+  const items = plate.items;
+  $('plItems').innerHTML = items.length ? items.map(it => `<div class="plrow${it.exists ? '' : ' missing'}" data-rel="${esc(it.rel)}" data-note="${esc(it.note || '')}">
+      <span class="plname"><b>${esc(tc(pretty(it.part)))}</b><small>${it.exists ? esc(verLabel(it.file)) : 'This version isn\'t there any more'}</small></span>
+      <span class="plcopies" title="Copies"><button type="button" data-d="-1">−</button><b>${it.copies}</b><button type="button" data-d="1">+</button></span>
+      <select title="What's it for?">${PURPOSE.map(([v, l]) => `<option value="${v}"${v === (it.purpose || '') ? ' selected' : ''}>${l}</option>`).join('')}</select>
+      <button type="button" class="plx" title="Take Off the Plate">×</button></div>`).join('')
+    : '<div class="plempty">Nothing on the plate yet: open a part and use ⋯ > Add to Print Plate.</div>';
+  $('plItems').querySelectorAll('.plcopies button').forEach(b => b.onclick = () => {
+    const n = b.parentElement.querySelector('b'); n.textContent = Math.max(1, Math.min(20, +n.textContent + +b.dataset.d)); plateChanged();
+  });
+  $('plItems').querySelectorAll('.plx').forEach(b => b.onclick = () => { b.closest('.plrow').remove(); plateChanged(); });
+}
+function plateButtons() {
+  const j = plate.job || {}, running = j.state === 'running';
+  $('plGo').disabled = running || !plate.items.length;
+  $('plGo').textContent = running ? 'Planning…' : plate.current ? 'Open' : plate.project ? 'Rebuild & Open' : 'Build & Open';
+  $('plStop').hidden = !running; $('plClear').disabled = running;
+  const st = $('plStatus');
+  if (running) { st.hidden = false; st.className = 'plstatus busy'; st.innerHTML = `<i class="sspin"></i><span>${esc(j.step || 'Planning the plate…')} (a few minutes)</span>`; }
+  else if (j.state === 'failed') { st.hidden = false; st.className = 'plstatus'; st.textContent = "Couldn't build the plate: " + (j.error || 'failed'); }
+  else if (j.state === 'done' && j.text) { st.hidden = false; st.className = 'plstatus plmd'; st.innerHTML = md(j.text); }
+  else st.hidden = true;
+}
+function plateChanged() { // save as you go: the plate is kept in the parts folder (.plates)
+  const ifOn = radioVal('plIf') === 'yes';
+  $('plIfBox').hidden = !ifOn; $('plIfMore').hidden = !ifOn || !$('plIfFil').dataset.value;
+  clearTimeout(plateSave);
+  plateSave = setTimeout(async () => {
+    const r = await postJSON('/api/plate', plateForm());
+    if (r && r.ok) { const job = plate.job; plate = r; plate.job = job; plateBadge(r.items.length); plateButtons(); }
+  }, 250);
+}
+async function openPlate() {
+  closePanels();
+  $('plate').hidden = false; $('plErr').textContent = '';
+  const r = await plateLoad(); if (!r) { $('plErr').textContent = "Couldn't load the plate"; return; }
+  plateRows();
+  const sv = r.setup || {};
+  filPicker('plFil', r.filaments, r.frequent, sv.filament, false);
+  filPicker('plIfFil', r.filaments, r.frequent, sv.interface_filament || '', true);
+  $('plPlate').innerHTML = r.plates.map(n => `<option${n === (sv.plate || r.plates[0]) ? ' selected' : ''}>${esc(n)}</option>`).join('');
+  radio('plIf', sv.interface || 'yes'); radio('plAll', sv.whole_support === 'yes' ? 'yes' : 'no'); radio('plWhere', sv.where || 'aux');
+  $('plNote').value = sv.note || '';
+  $('plFil').onchange = $('plIfFil').onchange = plateChanged;
+  $('plForm').oninput = $('plForm').onchange = e => { if (e.target.closest('.fpick')) return; plateChanged(); };
+  const ifOn = radioVal('plIf') === 'yes'; $('plIfBox').hidden = !ifOn; $('plIfMore').hidden = !ifOn || !$('plIfFil').dataset.value;
+  plateButtons();
+}
+function watchPlate() { // the plan runs on the server: follow it, open or report when it's done
+  if (platePoll) return;
+  platePoll = setInterval(async () => {
+    const j = await (await fetch('/api/job?what=plate', { cache: 'no-store' })).json().catch(() => null);
+    if (!j || !plate) return;
+    plate.job = j;
+    if (j.state !== 'running') {
+      clearInterval(platePoll); platePoll = null;
+      if (j.state === 'done') {
+        plate.current = true; plate.project = true;
+        toast(j.opened ? 'Opening the plate in Bambu Studio, ready to slice' : 'The plate is built, but Bambu Studio didn\'t open: ' + (j.open_error || ''));
+      } else toast("Couldn't build the plate: " + (j.error || 'failed'));
+    }
+    if (!$('plate').hidden) plateButtons();
+  }, 1500);
+}
+$('bPlate').onclick = openPlate;
+$('plClose').onclick = () => { $('plate').hidden = true; };
+$('plate').onclick = e => { if (e.target === $('plate')) $('plate').hidden = true; };
+$('plStop').onclick = () => post('/api/plate/stop');
+$('plClear').onclick = async () => {
+  if (!await askConfirm({ title: 'Clear the Print Plate?', text: 'The parts themselves stay as they are.', ok: 'Clear', danger: false })) return;
+  const r = await postJSON('/api/plate', { items: [] });
+  if (r && r.ok) { plate = r; plateBadge(0); plateRows(); plateButtons(); }
+};
+$('plForm').onsubmit = async e => {
+  e.preventDefault();
+  $('plErr').textContent = '';
+  clearTimeout(plateSave);
+  const form = plateForm();
+  if (!form.items.length) { $('plErr').textContent = 'Add parts first'; return; }
+  if (!form.setup.filament) { $('plErr').textContent = 'Pick the filament'; $('plFil').querySelector('input').focus(); return; }
+  const saved = await postJSON('/api/plate', form);
+  if (!saved || !saved.ok) { $('plErr').textContent = "Couldn't save the plate"; return; }
+  plate = { ...saved, job: plate.job };
+  if (saved.current) { // built from exactly these parts and answers: just open it
+    const r = await post('/api/plate/open');
+    toast(r.ok ? 'Opening the plate in Bambu Studio, ready to slice' : 'Bambu Studio: ' + (r.error || 'failed'));
+    return;
+  }
+  const r = await post('/api/plate/build');
+  if (!r.ok) { $('plErr').textContent = r.error || "Couldn't start"; return; }
+  plate.job = { state: 'running', step: 'Starting…' };
+  plateButtons(); watchPlate();
+};
 
 async function post(url) {
   try { return await (await fetch(url, { method: 'POST' })).json(); } catch { return { ok: false }; }
@@ -1983,16 +2107,17 @@ function openSettings(force) {
   $('sModel').value = settings.model || ''; $('sKeep').value = settings.keep || 5;
   $('sPrinter').innerHTML = '<option value="">Ask Each Time</option>' + (settings.printers || []).map(x => `<option>${esc(x.name)}</option>`).join('');
   $('sPrinter').value = settings.printer || ''; $('sNotify').checked = settings.notify !== false;
+  $('sTower').value = settings.prime_tower || 'auto';
   fillDefaultAppSettings(); loadApps().then(() => { if (!$('settings').hidden) fillDefaultAppSettings(); });
   $('sProfInfo').textContent = (settings.printers || []).map(x => x.name).join(', ') || 'no printers listed';
   panel.hidden = false;
 }
 async function saveSettings() {
-  const body = { model: $('sModel').value, keep: Math.max(1, Math.min(50, +$('sKeep').value || 5)), printer: $('sPrinter').value, notify: $('sNotify').checked };
+  const body = { model: $('sModel').value, keep: Math.max(1, Math.min(50, +$('sKeep').value || 5)), printer: $('sPrinter').value, notify: $('sNotify').checked, prime_tower: $('sTower').value };
   const r = await postJSON('/api/settings', body);
   if (r.ok) { settings = r.settings; toast('Saved'); } else toast('Couldn\'t save settings');
 }
-for (const id of ['sModel', 'sKeep', 'sPrinter', 'sNotify']) $(id).onchange = saveSettings;
+for (const id of ['sModel', 'sKeep', 'sPrinter', 'sNotify', 'sTower']) $(id).onchange = saveSettings;
 $('sEditProf').onclick = () => openProfileForm('edit', activeProf);
 
 
@@ -2022,6 +2147,8 @@ setTimeout(async () => {
     if (res.ok) { sessionStorage.setItem('cad-welcome', JSON.stringify(f)); location.reload(); } else toast('Couldn\'t switch: ' + (res.error || 'failed'));
   } else localStorage.setItem('cad-elsewhere-no:' + f.folder, '1');
 }, 1500);
+
+plateLoad(); // the Print Plate button shows when parts are on the plate
 
 // Move to Another PC: Export My Parts saves everything in one .zip (the app window asks where; otherwise Downloads)
 $('sExport').onclick = async () => {
@@ -2140,7 +2267,7 @@ document.addEventListener('click', e => { if (!$('settings').hidden && !$('setti
 function closePanels() { // anything open on top? close it and say so
   if (micKey.setting) { micKey.setting = false; paintMicKey(); }
   let any = false;
-  for (const panel of ['settings', 'trash']) if (!$(panel).hidden) { $(panel).hidden = true; any = true; }
+  for (const panel of ['settings', 'trash', 'plate']) if (!$(panel).hidden) { $(panel).hidden = true; any = true; }
   if (!$('pmenu').hidden) { $('pmenu').hidden = true; any = true; }
   if (!$('sortMenu').hidden) { $('sortMenu').hidden = true; $('sortBtn').classList.remove('on'); any = true; }
   if (!$('owMenu').hidden) { $('owMenu').hidden = true; any = true; }

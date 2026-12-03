@@ -22,6 +22,21 @@ Run from the parts folder on the warm worker (numpy comes with build123d):
          "why": "one or two sentences"}         shown back to the user, stored in the project
       Writes <part>/.supports/<file>.3mf next to the plan. The dashboard's Open in Slicer opens it.
 
+  A PLATE (several parts printed together, one project): give "objects" instead of "stl" / "enforce" / "block":
+        {"objects": [{"stl": "<part>/<file>.stl", "angle": 45, "copies": 1,
+                      "settings": {"support_type": "tree(manual)", "wall_loops": "3", ...},   this part's own
+                      "enforce": [1], "block": []}, ...],                                  process settings
+         "filament": ..., "support_filament": ..., "printer": ..., "process": ...,
+         "settings": {...},   plate-wide: bed, filaments, prime tower, and defaults for every part
+         "why": "..."}
+      The parts are laid out on the plate (copies included); it stops if they don't fit.
+
+  build ... --tower auto|on|off
+      The prime tower is decided here, not in the plan: the tool works out which layers switch to filament 2
+      (interface or support in the second filament), how high the switches go and how much plastic each choice
+      wastes, then sets enable_prime_tower, prime_tower_width, flush_into_infill / flush_into_support and the
+      no-tower prime. auto (default) picks; on = a tower whenever filaments or nozzles switch; off = never.
+
   uv run --python 3.12 <app>/run.py <app>/supports.py profiles [filter]
       Lists the stock Bambu printer / process / filament profiles on this PC.
 
@@ -283,26 +298,50 @@ def project_settings(printer: str, process: str, filaments: list[str], settings:
 
 
 # ---------------------------------------------------------------- 3MF
-def write_3mf(out: Path, name: str, verts: np.ndarray, faces: np.ndarray, paint: dict[int, str], obj_settings: dict,
-              proj: dict, machine: dict, why: str) -> None:
+def plate_area(machine: dict) -> tuple[float, float, float, float]:
+    """The printable rectangle: (x0, y0, x1, y1)."""
     area = [list(map(float, p.split("x"))) for p in machine.get("printable_area", ["0x0", "256x0", "256x256", "0x256"])]
-    cx = (min(a[0] for a in area) + max(a[0] for a in area)) / 2
-    cy = (min(a[1] for a in area) + max(a[1] for a in area)) / 2
-    lo, hi = verts.min(axis=0), verts.max(axis=0)
-    shift = np.array([cx - (lo[0] + hi[0]) / 2, cy - (lo[1] + hi[1]) / 2, -lo[2]])
-    vs = verts + shift
-    vx = "\n".join(f'     <vertex x="{x:.5f}" y="{y:.5f}" z="{z:.5f}"/>' for x, y, z in vs)
-    tx = "\n".join(f'     <triangle v1="{a}" v2="{b}" v3="{c}"' + (f' paint_supports="{paint[i]}"' if i in paint else "") + "/>"
-                   for i, (a, b, c) in enumerate(faces))
+    return (min(a[0] for a in area), min(a[1] for a in area), max(a[0] for a in area), max(a[1] for a in area))
+
+
+def arrange(sizes: list[tuple[float, float]], box: tuple[float, float, float, float], gap: float = 10.0,
+            edge: float = 8.0) -> list[tuple[float, float]] | int:
+    """Shelf-pack footprints (x, y sizes) on the plate, biggest first, rows from the front. Returns each one's lower
+    left corner (in the given order), or the index of the first one that doesn't fit."""
+    x0, y0, x1, y1 = box[0] + edge, box[1] + edge, box[2] - edge, box[3] - edge
+    order = sorted(range(len(sizes)), key=lambda i: (-sizes[i][1], -sizes[i][0]))
+    pos: dict[int, tuple[float, float]] = {}
+    x, y, row = x0, y0, 0.0
+    for i in order:
+        w, d = sizes[i]
+        if w > x1 - x0 or d > y1 - y0:
+            return i
+        if x + w > x1:  # next row
+            x, y, row = x0, y + row + gap, 0.0
+        if y + d > y1:
+            return i
+        pos[i] = (x, y)
+        x, row = x + w + gap, max(row, d)
+    # centre the whole layout on the plate
+    used_x = max(pos[i][0] + sizes[i][0] for i in pos) - x0
+    used_y = max(pos[i][1] + sizes[i][1] for i in pos) - y0
+    dx, dy = (x1 - x0 - used_x) / 2, (y1 - y0 - used_y) / 2
+    return [(pos[i][0] + dx, pos[i][1] + dy) for i in range(len(sizes))]
+
+
+def write_3mf(out: Path, name: str, objects: list[dict], proj: dict, machine: dict, why: str) -> None:
+    """objects: {"name", "verts", "faces", "paint", "settings", "at": [(x, y), ...] lower-left corner per copy, or
+    None to centre one copy}. Each object's mesh is stored with its lower corner at the origin."""
     esc = lambda s: str(s).replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;")
-    model = f'''<?xml version="1.0" encoding="UTF-8"?>
-<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:BambuStudio="http://schemas.bambulab.com/package/2021">
- <metadata name="Application">BambuStudio-{proj["version"]}</metadata>
- <metadata name="BambuStudio:3mfVersion">1</metadata>
- <metadata name="Title">{esc(name)}</metadata>
- <metadata name="Description">{esc("Support plan from CAD Parts: " + why)}</metadata>
- <resources>
-  <object id="1" type="model">
+    box = plate_area(machine)
+    res, items, cfg_objs = [], [], []
+    for n, o in enumerate(objects, 1):
+        lo, hi = o["verts"].min(axis=0), o["verts"].max(axis=0)
+        vs = o["verts"] - lo
+        vx = "\n".join(f'     <vertex x="{x:.5f}" y="{y:.5f}" z="{z:.5f}"/>' for x, y, z in vs)
+        tx = "\n".join(f'     <triangle v1="{a}" v2="{b}" v3="{c}"' + (f' paint_supports="{o["paint"][i]}"' if i in o["paint"] else "") + "/>"
+                       for i, (a, b, c) in enumerate(o["faces"]))
+        res.append(f'''  <object id="{n}" type="model">
    <mesh>
     <vertices>
 {vx}
@@ -311,23 +350,36 @@ def write_3mf(out: Path, name: str, verts: np.ndarray, faces: np.ndarray, paint:
 {tx}
     </triangles>
    </mesh>
-  </object>
- </resources>
- <build>
-  <item objectid="1" printable="1"/>
- </build>
-</model>'''
-    meta = "\n".join(f'    <metadata key="{esc(k)}" value="{esc(v)}"/>' for k, v in obj_settings.items())
-    cfg = f'''<?xml version="1.0" encoding="UTF-8"?>
-<config>
-  <object id="1">
-    <metadata key="name" value="{esc(name)}"/>
+  </object>''')
+        size = hi - lo
+        spots = o.get("at") or [((box[0] + box[2] - size[0]) / 2, (box[1] + box[3] - size[1]) / 2)]
+        items += [f'  <item objectid="{n}" transform="1 0 0 0 1 0 0 0 1 {x:.4f} {y:.4f} 0" printable="1"/>' for x, y in spots]
+        meta = "\n".join(f'    <metadata key="{esc(k)}" value="{esc(v)}"/>' for k, v in o["settings"].items())
+        cfg_objs.append(f'''  <object id="{n}">
+    <metadata key="name" value="{esc(o["name"])}"/>
     <metadata key="extruder" value="1"/>
 {meta}
     <part id="1" subtype="normal_part">
-      <metadata key="name" value="{esc(name)}"/>
+      <metadata key="name" value="{esc(o["name"])}"/>
     </part>
-  </object>
+  </object>''')
+    nl = "\n"
+    model = f'''<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:BambuStudio="http://schemas.bambulab.com/package/2021">
+ <metadata name="Application">BambuStudio-{proj["version"]}</metadata>
+ <metadata name="BambuStudio:3mfVersion">1</metadata>
+ <metadata name="Title">{esc(name)}</metadata>
+ <metadata name="Description">{esc("Support plan from CAD Parts: " + why)}</metadata>
+ <resources>
+{nl.join(res)}
+ </resources>
+ <build>
+{nl.join(items)}
+ </build>
+</model>'''
+    cfg = f'''<?xml version="1.0" encoding="UTF-8"?>
+<config>
+{nl.join(cfg_objs)}
 </config>'''
     ct = '''<?xml version="1.0" encoding="UTF-8"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
@@ -433,7 +485,11 @@ def cmd_build(args: list[str]) -> None:
     if not args:
         raise SystemExit(__doc__)
     plan_path = Path(args[0])
+    mode = args[args.index("--tower") + 1] if "--tower" in args and args.index("--tower") + 1 < len(args) else "auto"
+    mode = mode if mode in ("auto", "on", "off") else "auto"
     plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    if plan.get("objects"):
+        return build_plate(plan_path, plan, mode)
     stl = Path(plan["stl"])
     a = analyse(stl, float(plan.get("angle", 45)))
     by_id = {r["id"]: r for r in a["regions"]}
@@ -454,13 +510,20 @@ def cmd_build(args: list[str]) -> None:
                          'support_interface_filament "2" (just the contact layers) and/or support_filament "2" (the whole support).')
     if len(fils) == 1 and "2" in (str(settings.get("support_filament", "0")), str(settings.get("support_interface_filament", "0"))):
         raise SystemExit('Supports are set to filament 2, but the plan has no "support_filament" profile for it.')
-    proj, machine = project_settings(plan.get("printer") or DEFAULTS["printer"], plan.get("process") or DEFAULTS["process"],
-                                     fils, settings)
+    for k in TOWER_KEYS:  # the tower is decided below, from the switch analysis
+        settings.pop(k, None)
+    proc_name = plan.get("process") or DEFAULTS["process"]
+    ref = reference(plan.get("printer") or DEFAULTS["printer"], proc_name, fils)
+    tower, tower_note = plan_tower([(a, plan, {**(ref or {}), **settings})], fils, settings,
+                                   _layer_height(settings, ref, proc_name), mode)
+    settings.update(tower)
+    proj, machine = project_settings(plan.get("printer") or DEFAULTS["printer"], proc_name, fils, settings)
     out = plan_path.with_suffix(".3mf")
     printer, filament = plan.get("printer") or DEFAULTS["printer"], plan.get("filament") or DEFAULTS["filament"]
     obj = {k: str(v) for k, v in settings.items()  # the object also carries the process ones (Objects tab)
            if not isinstance(proj[k], list) and _kind(k, printer, filament) == 0 and k != "curr_bed_type"}
-    write_3mf(out, stl.stem, a["verts"], a["faces"], paint, obj, proj, machine, plan.get("why", ""))
+    write_3mf(out, stl.stem, [{"name": stl.stem, "verts": a["verts"], "faces": a["faces"], "paint": paint, "settings": obj}],
+              proj, machine, plan.get("why", ""))
     note = bambu_resave(out, need_paint=bool(paint))
     if plan.get("planner") != 2:  # marks a full print-ready plan (the dashboard redoes older, supports-only ones)
         plan["planner"] = 2
@@ -475,7 +538,210 @@ def cmd_build(args: list[str]) -> None:
     blk = sum(by_id[i]["area"] for i in plan.get("block", []))
     print(f"Wrote {out} ({proj['printer_settings_id']}, {proj['print_settings_id']}, {' + '.join(proj['filament_settings_id'])}). "
           f"Painted: support on {len(plan.get('enforce', []))} region(s) / {round(enf, 1)} mm2, blocked on "
-          f"{len(plan.get('block', []))} / {round(blk, 1)} mm2. Settings: {json.dumps(settings)}." + (f" Note: {note}." if note else ""))
+          f"{len(plan.get('block', []))} / {round(blk, 1)} mm2. Settings: {json.dumps(settings)}." + (f" Note: {note}." if note else "")
+          + "\n" + tower_note)
+
+
+def _paint(a: dict, plan: dict, label: str) -> dict[int, str]:
+    by_id = {r["id"]: r for r in a["regions"]}
+    bad = [i for i in [*plan.get("enforce", []), *plan.get("block", [])] if i not in by_id]
+    if bad:
+        raise SystemExit(f"{label}: no region(s) {bad} at angle {plan.get('angle', 45)} (there are {len(by_id)}). Run analyze again.")
+    paint = {}
+    for i in plan.get("enforce", []):
+        for f in by_id[i]["faces"]:
+            paint[f] = "4"  # support enforcer
+    for i in plan.get("block", []):
+        for f in by_id[i]["faces"]:
+            paint[f] = "8"  # support blocker
+    return paint
+
+
+def build_plate(plan_path: Path, plan: dict, mode: str = "auto") -> None:
+    """Several parts on one plate: plate-wide settings for the project, each part's own (process) settings and
+    painted regions on its object, laid out on the plate with copies."""
+    printer, process = plan.get("printer") or DEFAULTS["printer"], plan.get("process") or DEFAULTS["process"]
+    filament = plan.get("filament") or DEFAULTS["filament"]
+    fils = [filament] + ([plan["support_filament"]] if plan.get("support_filament") else [])
+    settings = {k: v for k, v in (plan.get("settings") or {}).items()}
+    uses2 = lambda st: "2" in (str(st.get("support_filament", "0")), str(st.get("support_interface_filament", "0")))
+    objs_in = plan["objects"]
+    any2 = uses2(settings) or any(uses2(o.get("settings") or {}) for o in objs_in)
+    if len(fils) > 1 and not any2:
+        raise SystemExit('The plan loads a second filament ("support_filament") but no part\'s support uses it: set '
+                         'support_interface_filament "2" (and/or support_filament "2") on the parts that should use it.')
+    if len(fils) == 1 and any2:
+        raise SystemExit('Supports are set to filament 2, but the plan has no "support_filament" profile for it.')
+    for k in TOWER_KEYS:  # the tower is decided below, from every part's switches
+        settings.pop(k, None)
+    ref = reference(printer, process, fils)
+    lh = _layer_height(settings, ref, process)
+    pre = []
+    for o in objs_in:
+        own = {k: v for k, v in (o.get("settings") or {}).items() if k not in TOWER_KEYS}
+        o["settings"] = own
+        pre.append((analyse(Path(o["stl"]), float(o.get("angle", plan.get("angle", 45)))), o, {**(ref or {}), **settings, **own}))
+    tower, tower_note = plan_tower(pre, fils, settings, lh, mode)
+    settings.update(tower)
+    proj, machine = project_settings(printer, process, fils, settings)
+    objects, sizes, owners, lines = [], [], [], []
+    for n, o in enumerate(objs_in):
+        stl = Path(o["stl"])
+        label = f"{stl.parent.name}/{stl.name}"
+        a = pre[n][0]
+        paint = _paint(a, o, label)
+        own = {k: str(v) for k, v in (o.get("settings") or {}).items()}
+        wrong = [k for k in own if ref and k not in ref]
+        if wrong:
+            raise SystemExit(f"{label}: not Bambu setting names: {', '.join(wrong)}. `settings <word>` lists the real ones.")
+        plate_wide = [k for k in own if isinstance(proj.get(k), list) or _kind(k, printer, filament) != 0 or k == "curr_bed_type"]
+        if plate_wide:
+            raise SystemExit(f"{label}: {', '.join(plate_wide)} can't differ per part (filament, nozzle and plate settings "
+                             f"are the same for the whole plate): put them in the plan's top-level \"settings\".")
+        # the object carries the plate-wide process values too, then its own (what Bambu's Objects tab shows)
+        obj = {k: str(v) for k, v in settings.items() if not isinstance(proj[k], list) and _kind(k, printer, filament) == 0
+               and k != "curr_bed_type"}
+        obj.update(own)
+        copies = max(1, min(20, int(o.get("copies", 1))))
+        size = a["verts"].max(axis=0) - a["verts"].min(axis=0)
+        objects.append({"name": stl.stem, "verts": a["verts"], "faces": a["faces"], "paint": paint, "settings": obj, "at": []})
+        for _ in range(copies):
+            sizes.append((float(size[0]), float(size[1])))
+            owners.append(n)
+        lines.append(f"{label} x{copies}: {len(o.get('enforce', []))} support / {len(o.get('block', []))} blocked region(s), "
+                     f"own settings {json.dumps(own)}")
+    spots = arrange(sizes, plate_area(machine))
+    if isinstance(spots, int):
+        o = objects[owners[spots]]
+        raise SystemExit(f"Not everything fits on one plate: {o['name']} (and anything after it) has no room. "
+                         f"Use fewer parts or copies, or turn a long part.")
+    for (x, y), n in zip(spots, owners):
+        objects[n]["at"].append((x, y))
+    out = plan_path.with_suffix(".3mf")
+    write_3mf(out, plan.get("name") or "plate", objects, proj, machine, plan.get("why", ""))
+    note = bambu_resave(out, need_paint=any(o["paint"] for o in objects))
+    if plan.get("planner") != 2:
+        plan["planner"] = 2
+        plan_path.write_text(json.dumps(plan, indent=2), encoding="utf-8")
+    if not note:  # Bambu re-saved it: check it kept the plate-wide settings and every part's own ones
+        with zipfile.ZipFile(out) as z:
+            kept = json.loads(z.read("Metadata/project_settings.config"))
+            cfg = z.read("Metadata/model_settings.config").decode("utf-8", "replace")
+        bad = [f"{k}={v!r} ({'not a Bambu setting' if k not in kept else 'Bambu kept ' + repr(kept[k])})"
+               for k, v in settings.items() if str(kept.get(k)) != str(proj[k])]
+        for o in objects:
+            for k, v in o["settings"].items():
+                esc = str(v).replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;")
+                if f'key="{k}" value="{esc}"' not in cfg:
+                    bad.append(f"{o['name']}: {k}={v!r} (dropped by Bambu Studio)")
+        if bad:
+            raise SystemExit("Bambu Studio didn't accept: " + "; ".join(bad) + ". Fix or drop these and build again.")
+    print(f"Wrote {out} ({proj['printer_settings_id']}, {proj['print_settings_id']}, {' + '.join(proj['filament_settings_id'])}), "
+          f"{len(sizes)} object(s) on the plate. Plate settings: {json.dumps(settings)}.\n" + "\n".join(lines)
+          + (f"\nNote: {note}." if note else "") + "\n" + tower_note)
+
+
+# ---------------------------------------------------------------- prime tower: from the layers that switch
+TOWER_KEYS = ("enable_prime_tower", "prime_tower_width", "flush_into_infill", "flush_into_support", "filament_prime_volume_nc")
+
+
+def _first(v, default=""):
+    if isinstance(v, list):
+        v = v[0] if v else default
+    return default if v in (None, "") else v
+
+
+def _num(v, default: float) -> float:
+    try:
+        return float(str(_first(v, default)).rstrip("%"))
+    except ValueError:
+        return default
+
+
+def switch_layers(a: dict, plan_obj: dict, s: dict, lh: float) -> set[int]:
+    """Layer numbers where this part prints something in filament 2: support interface layers (top, and bottom where
+    support stands on the part) when support_interface_filament is 2, or every support layer when support_filament
+    is 2. s = the settings that apply to this part (stock + plate + its own)."""
+    if str(_first(s.get("enable_support"), "0")) != "1":
+        return set()
+    if2, sup2 = str(_first(s.get("support_interface_filament"), "0")) == "2", str(_first(s.get("support_filament"), "0")) == "2"
+    if not (if2 or sup2):
+        return set()
+    blocked, enforced = set(plan_obj.get("block") or []), set(plan_obj.get("enforce") or [])
+    manual = "manual" in str(_first(s.get("support_type"), ""))
+    regions = [r for r in a["regions"] if (r["id"] in enforced if manual else (r["id"] not in blocked and r["area"] >= 5))]
+    top_n = int(_num(s.get("support_interface_top_layers"), 2))
+    bot_n = int(_num(s.get("support_interface_bottom_layers"), -1))
+    bot_n = top_n if bot_n < 0 else bot_n
+    gap = _num(s.get("support_top_z_distance"), 0.2)
+    lay = lambda z: max(0, int(round(z / lh)))
+    out: set[int] = set()
+    for r in regions:
+        top = r["z"][0] - gap  # support ends just under the overhang
+        if top <= lh:
+            continue
+        base = (r["model_below_z"] or 0) + gap if r["lands_on_model"] > 0.5 else 0.0
+        if sup2:  # the whole support in filament 2: every support layer
+            out.update(range(lay(base), lay(top) + 1))
+            continue
+        out.update(lay(top - k * lh) for k in range(top_n))
+        if base > 0:
+            out.update(lay(base + k * lh) for k in range(bot_n))
+    return out
+
+
+def plan_tower(parts: list[tuple[dict, dict, dict]], fils: list[str], settings: dict, lh: float, mode: str) -> tuple[dict, str]:
+    """parts: (analysis, plan object, settings that apply to it). Returns the tower settings and one report line."""
+    layers: set[int] = set()
+    sup2_any = False
+    for a, o, st in parts:
+        layers |= switch_layers(a, o, st, lh)
+        sup2_any = sup2_any or str(_first(st.get("support_filament"), "0")) == "2"
+    if len(fils) < 2 or not layers:
+        return {"enable_prime_tower": "0"}, "Prime tower: none needed, nothing switches filament or nozzle."
+    fmap = settings.get("filament_map") or []
+    two_nozzles = isinstance(fmap, list) and len(fmap) > 1 and str(fmap[1]) != str(fmap[0])
+    n = len(layers)
+    lo, hi = min(layers) * lh, max(layers) * lh
+    switches = n + 1  # Bambu alternates which filament starts each layer: about one switch per such layer
+    first = parts[0][2]
+    prime = _num(first.get("filament_prime_volume"), 30)  # mm3 primed on the tower per switch
+    prime_nc = 120.0  # with no tower: the nozzle that switches in primes this much down the chute
+    flush = 0.0 if two_nozzles else _num(settings.get("flush_volumes_matrix", ["0", "280"])[1] if isinstance(settings.get("flush_volumes_matrix"), list) else 280, 280)
+    # tower size: wide enough to take a prime in one layer, wider as it gets taller (stability)
+    w = int(round(min(35, max(15, (prime * 1.6 / lh) ** 0.5, 15 + 0.1 * hi))))
+    shell = 4 * w * 0.42 * lh * 2  # walls + rib per tower layer, mm3
+    g = lambda mm3: mm3 * 1.25 / 1000
+    tower_g = g(switches * prime + (hi / lh) * shell + switches * flush)
+    none_g = g(switches * ((0 if two_nozzles else flush) + prime_nc))
+    many = n >= (8 if two_nozzles else 4) or (hi - lo) >= 15 or sup2_any
+    cheaper = tower_g <= none_g  # a short tower can waste less than priming down the chute at every switch
+    use = mode == "on" or (mode == "auto" and (many or cheaper))
+    where = "the auxiliary nozzle" if two_nozzles else "an AMS swap on the main nozzle"
+    head = (f"Prime tower: {n} layer(s) switch to filament 2 ({where}), from {lo:.1f} to {hi:.1f} mm, about {switches} switches. ")
+    if use:
+        why = ("Settings say always use one" if mode == "on" else "enough switches that a tower keeps each one clean"
+               if many else "it wastes no more than priming down the chute, and every switch stays clean")
+        out = {"enable_prime_tower": "1", "prime_tower_width": str(w), "flush_into_infill": "1", "flush_into_support": "1"}
+        return out, (head + f"Tower ON ({why}): {w} mm wide (sized for {hi:.0f} mm of height and a {prime:.0f} mm3 prime), "
+                     f"purges go into infill and support where they can. About {tower_g:.1f} g of waste "
+                     f"(no tower would be about {none_g:.1f} g, with more risk of a blob at each switch).")
+    why = "Settings say never" if mode == "off" else "too few switches to be worth a tower"
+    nc = ["60", str(int(prime_nc))] if len(fils) == 2 else ["60"] + [str(int(prime_nc))] * (len(fils) - 1)
+    out = {"enable_prime_tower": "0", "flush_into_support": "1", "filament_prime_volume_nc": nc}
+    return out, (head + f"Tower OFF ({why}): the switching nozzle primes {prime_nc:.0f} mm3 down the chute instead and "
+                 f"leftovers go into the support. About {none_g:.1f} g of waste (a tower would be about {tower_g:.1f} g).")
+
+
+def _layer_height(settings: dict, ref: dict | None, process: str) -> float:
+    if settings.get("layer_height"):
+        return _num(settings["layer_height"], 0.2)
+    if ref and ref.get("layer_height"):
+        return _num(ref["layer_height"], 0.2)
+    try:
+        return float(process.split("mm")[0])
+    except ValueError:
+        return 0.2
 
 
 def cmd_settings(args: list[str]) -> None:

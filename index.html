@@ -21,6 +21,7 @@
     CAD Parts
   </div>
   <button id="bNew" class="newbtn">+ New Part</button>
+  <button id="bPlate" class="platebtn" type="button" title="Parts you've added to print together" hidden><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="13" width="18" height="6" rx="1.5"/><rect x="5" y="6" width="5" height="7" rx="1"/><rect x="13" y="8.5" width="6" height="4.5" rx="1"/></svg>Print Plate<span id="plateN" class="platen"></span></button>
   <div class="spacer"></div>
   <div id="settings" class="trashpanel" role="dialog" aria-label="Settings" hidden>
     <div class="trashhead"><b>Settings</b><span class="spacer"></span><button id="setClose" class="ghost" aria-label="Close">✕</button></div>
@@ -36,6 +37,8 @@
       <div class="setrow"><span>Tools on This PC<small id="sHealthInfo">Claude Code, sign-in, CAD engine, Blender…</small></span><button id="sHealth" type="button">Check Setup</button></div>
       <div class="setrow"><span>Move to Another PC<small id="sExportInfo">All your parts in one file</small></span><button id="sExport" type="button">Export My Parts</button></div>
       <div class="setrow"><span>CAD Parts Version<small id="sVersion">…</small></span><button id="sUpdate" type="button" class="primary" hidden>Get Update</button></div>
+      <label class="setrow"><span>Prime Tower<small>When a print switches filament or nozzle</small></span>
+        <select id="sTower"><option value="auto">Automatic</option><option value="on">Always</option><option value="off">Never</option></select></label>
       <label class="setrow"><span>Build Finished Notifications<small>When the app is in the background</small></span><input id="sNotify" type="checkbox"></label>
       <div class="setrow"><span>Dictation Key<small id="sMicKeyInfo">Starts and stops the mic in the chat</small></span><button id="sMicKey" type="button"></button></div>
       <div class="keys"><b>Keyboard Shortcuts</b><div class="kgrid">
@@ -88,6 +91,7 @@
             <button data-a="cat"><span class="mi"><svg class="mic" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 12.2V4.5a1 1 0 0 1 1-1h7.7l8.3 8.3a1.4 1.4 0 0 1 0 2l-6.7 6.7a1.4 1.4 0 0 1-2 0z"/><circle cx="8" cy="8" r="1.4"/></svg>Category</span></button>
             <button data-a="dup"><span class="mi"><svg class="mic" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V5.5a2 2 0 0 0-2-2h-8a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h3"/></svg>Duplicate</span></button>
             <button data-a="psetup"><span class="mi"><svg class="mic" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16"/><path d="M7 20v-7M12 20v-9M17 20v-7"/><path d="M4 9.5 12 4l8 5.5"/></svg>Print Setup…</span></button>
+            <button data-a="plate"><span class="mi"><svg class="mic" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="13" width="18" height="6" rx="1.5"/><rect x="5" y="6" width="5" height="7" rx="1"/><rect x="13" y="8.5" width="6" height="4.5" rx="1"/></svg>Add to Print Plate</span></button>
             <div class="pcolors" id="pColors"></div>
             <hr>
             <button data-a="delete" class="red"><span class="mi"><svg class="mic" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13M10 11v6M14 11v6"/></svg>Delete Part</span></button>
@@ -213,6 +217,31 @@
     <label class="field"><span>Anything else?</span><textarea id="psNote" rows="2" maxlength="400" placeholder="Optional, e.g. the back face shows"></textarea></label>
     <div class="srow"><span id="psErr" class="perr"></span><span class="spacer"></span>
       <button type="button" id="psCancel" class="ghost">Cancel</button><button type="submit" class="primary" id="psGo">Build & Open</button></div>
+  </form>
+</div>
+<div id="plate" class="askwrap" hidden>
+  <form id="plForm" class="askbox psbox plbox" autocomplete="off">
+    <h3>Print Plate</h3>
+    <div id="plItems" class="plitems"></div>
+    <div class="field"><span>Filament for the parts</span>
+      <div class="fpick" id="plFil"><input placeholder="Search filaments…" spellcheck="false"><div class="fplist" hidden></div></div></div>
+    <div class="field"><span>Support interface layers</span><div class="seg">
+      <label><input type="radio" name="plIf" value="yes">Yes</label><label><input type="radio" name="plIf" value="no">No</label></div></div>
+    <div id="plIfBox" class="pssub">
+      <div class="field"><span>Interface filament</span>
+        <div class="fpick" id="plIfFil"><input placeholder="Search filaments…" spellcheck="false"><div class="fplist" hidden></div></div></div>
+      <div id="plIfMore" class="pssub">
+        <div class="field"><span>Use it for</span><div class="seg">
+          <label><input type="radio" name="plAll" value="no">Contact layers only</label><label><input type="radio" name="plAll" value="yes">The whole support</label></div></div>
+        <div class="field"><span>Loaded on</span><div class="seg">
+          <label><input type="radio" name="plWhere" value="aux">Auxiliary nozzle</label><label><input type="radio" name="plWhere" value="ams">AMS</label></div></div>
+      </div>
+    </div>
+    <label class="field"><span>Build Plate</span><select id="plPlate"></select></label>
+    <label class="field"><span>Anything else?</span><textarea id="plNote" rows="2" maxlength="400" placeholder="Optional, e.g. print the hooks first"></textarea></label>
+    <div id="plStatus" class="plstatus" hidden></div>
+    <div class="srow"><button type="button" id="plClear" class="ghost">Clear Plate</button><span id="plErr" class="perr"></span><span class="spacer"></span>
+      <button type="button" id="plClose" class="ghost">Close</button><button type="button" id="plStop" hidden>Stop</button><button type="submit" class="primary" id="plGo">Build & Open</button></div>
   </form>
 </div>
 <div id="toast" class="toast" hidden></div>
