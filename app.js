@@ -426,7 +426,8 @@ function renderDetail() {
     const cc = $('dChips').querySelector('.catchip'); if (cc) cc.onclick = e => { e.stopPropagation(); openPmenu(true); };
   }
   const f = allFiles(p).find(x => x.file === selFile);
-  renderOpenButtons(f);
+  refreshPieces(p, f);
+  renderOpenButtons(curFile(p));
   // two lines: the pieces this part is made of (only when there's more than one), then the newest few versions of the
   // piece you're looking at (Settings → Versions Shown), oldest on the left, newest on the right, and an "Older" menu
   // with the rest. Clicking a piece shows its newest version.
@@ -442,7 +443,11 @@ function renderDetail() {
       return (viewing && !last.includes(viewing) ? [viewing, ...last] : last).map(chip).join(''); })()}`
     + (older.length ? `<span class="vdd"><button type="button" id="vOlder" class="vhistbtn" aria-haspopup="menu">Older (${older.length}) <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button>`
       + `<div id="vMenu" class="menu vmenu" role="menu" hidden>${[...older].reverse().map(x => `<button type="button" data-f="${esc(x.file)}" title="${esc(x.file)}" class="${x.file === selFile ? 'cur' : ''}"><span>${esc(fileLabel(x))}</span><small>${ago(x.mtime)}</small></button>`).join('')}</div></span>` : '')
-    + `</div></div>` : '';
+    + `</div>`
+    + (pieceList.length > 1 ? `<div class="vbodies"><span class="vbhead">Print</span><button type="button" class="vbody ${pieceSel ? '' : 'cur'}" data-b="" title="The whole version">All ${pieceList.length}</button>`
+      + pieceList.map(x => `<button type="button" class="vbody ${x.file === pieceSel ? 'cur' : ''}" data-b="${esc(x.file)}" title="Only this piece (${x.size.join(' × ')} mm)">${esc(x.name)}</button>`).join('') + `</div>` : '')
+    + `</div>` : '';
+  $('versions').querySelectorAll('.vbody').forEach(bn => bn.onclick = () => { pieceSel = bn.dataset.b; loadModel(); renderDetail(); });
   $('versions').querySelectorAll('.vpiece').forEach(bn => bn.onclick = () => select(p.name, bn.dataset.f));
   if ($('vOlder')) $('vOlder').onclick = e => { e.stopPropagation(); $('vMenu').hidden = !$('vMenu').hidden; $('vOlder').classList.toggle('on', !$('vMenu').hidden); };
   $('versions').querySelectorAll('#vMenu button').forEach(bn => bn.onclick = () => select(p.name, bn.dataset.f));
@@ -451,6 +456,26 @@ function renderDetail() {
   renderDetail.part = p.name;
 }
 
+// Pieces: a version whose STL holds separate bodies (rack A and rack B) can be opened, set up and printed one piece
+// at a time. The server saves each piece as its own STL (<part>/.pieces); "All" is the version as it is.
+let pieceKey = '', pieceList = [], pieceSel = '';
+async function refreshPieces(p, f, force) {
+  const key = f && f.ext === '.stl' ? `${p.name}/${f.file}|${f.mtime}` : '';
+  if (key === pieceKey && !force) return;
+  if (key !== pieceKey) { pieceSel = ''; pieceList = []; }
+  pieceKey = key;
+  if (!key) return;
+  const r = await (await fetch('/api/pieces?path=' + encodeURIComponent(p.name + '/' + f.file), { cache: 'no-store' })).json().catch(() => null);
+  if (key !== pieceKey) return; // moved on meanwhile
+  pieceList = r && r.ok ? r.pieces : [];
+  if (pieceSel && !pieceList.some(x => x.file === pieceSel)) pieceSel = '';
+  if (data && sel) renderDetail();
+}
+// the file you're working on: the version, or the piece of it you picked
+function curFile(p) {
+  const f = p && allFiles(p).find(x => x.file === selFile), pc = f && pieceSel && pieceList.find(x => x.file === pieceSel);
+  return pc ? { ...f, file: pc.file, supports: pc.supports, piece: pc.name } : f;
+}
 const shownVers = () => Math.max(1, +settings.keep || 5); // Settings → Versions Shown
 document.addEventListener('click', e => { const m = $('vMenu'); if (m && !m.hidden && !e.target.closest('.vdd')) { m.hidden = true; $('vOlder').classList.remove('on'); } });
 
@@ -643,6 +668,7 @@ function watchPrintReady(rel) { // the build runs on the server: Bambu Studio op
     const j = await (await fetch('/api/job?what=' + encodeURIComponent('pr:' + rel), { cache: 'no-store' })).json().catch(() => null);
     if (!j || j.state === 'running') return;
     clearInterval(t); prBuilding.delete(rel);
+    if (rel.includes('/.pieces/') && data && sel) { const p = part(sel); await refreshPieces(p, allFiles(p).find(x => x.file === selFile), true); }
     if (j.state === 'done') toast(j.opened ? 'Opening in Bambu Studio, ready to slice' : 'Built, but Bambu Studio didn\'t open: ' + (j.open_error || ''));
     else toast("Couldn't make it print-ready: " + (j.error || 'failed'));
     await load(); if (data && sel) renderDetail();
@@ -650,7 +676,7 @@ function watchPrintReady(rel) { // the build runs on the server: Bambu Studio op
 }
 async function planSupports() {
   $('pmenu').hidden = true;
-  const p = sel && sel !== NEW && part(sel), f = p && allFiles(p).find(x => x.file === selFile);
+  const p = sel && sel !== NEW && part(sel), f = p && curFile(p);
   if (!f || f.ext !== '.stl') { toast('Pick an STL version first'); return; }
   const name = p.name;
   const r = await (await fetch('/api/printsetup?path=' + encodeURIComponent(name + '/' + f.file))).json().catch(() => ({ ok: false }));
@@ -664,7 +690,7 @@ async function planSupports() {
 }
 function openPrintSetup() {
   $('pmenu').hidden = true;
-  const p = sel && sel !== NEW && part(sel), f = p && allFiles(p).find(x => x.file === selFile);
+  const p = sel && sel !== NEW && part(sel), f = p && curFile(p);
   if (!f || f.ext !== '.stl') { toast('Pick an STL version first'); return; }
   printSetup(p.name, f, 'save');
 }
@@ -816,7 +842,7 @@ async function plateLoad() {
 }
 async function addToPlate() {
   $('pmenu').hidden = true;
-  const p = sel && sel !== NEW && part(sel), f = p && allFiles(p).find(x => x.file === selFile);
+  const p = sel && sel !== NEW && part(sel), f = p && curFile(p);
   if (!f || f.ext !== '.stl') { toast('Pick an STL version first'); return; }
   const r = await post('/api/plate/add?path=' + encodeURIComponent(p.name + '/' + f.file));
   if (!r.ok) { toast("Couldn't add it: " + (r.error || 'failed')); return; }
@@ -937,7 +963,7 @@ async function loadApps() {
 async function openWith(id, supports) {
   if (!sel || sel === NEW || !selFile) return;
   const a = appById(id);
-  const r = await post(`/api/open?app=${encodeURIComponent(id)}&path=${encodeURIComponent(sel + '/' + selFile)}${supports ? '&supports=1' : ''}`);
+  const r = await post(`/api/open?app=${encodeURIComponent(id)}&path=${encodeURIComponent(sel + '/' + (curFile(part(sel)) || { file: selFile }).file)}${supports ? '&supports=1' : ''}`);
   toast(r.ok ? `Opening in ${a ? a.name : 'the app'}` : `${a ? a.name : 'Open'}: ${r.error || 'failed'}`);
 }
 // your default slicer (Settings), or the first slicer found on this PC
@@ -966,7 +992,7 @@ $('bSupports').onclick = planSupports;
 $('bPrintSetup').onclick = openPrintSetup;
 // each app with its own icon; your default slicer and 3D app (Settings) come first in their group
 function renderOwMenu() {
-  const f = sel && part(sel) && allFiles(part(sel)).find(x => x.file === selFile);
+  const f = sel && part(sel) && curFile(part(sel));
   const item = a => {
     const off = a.id === 'blender' && f && f.ext !== '.stl';
     return `<button data-id="${esc(a.id)}" ${off ? 'disabled title="Blender opens STL files"' : ''}><span class="owapp">
@@ -1364,7 +1390,7 @@ function makeViewer(el, emptyEl) {
 }
 const homeViewer = makeViewer($('viewer'), $('vEmpty'));
 function loadModel(opts) {
-  const p = part(sel), f = p && allFiles(p).find(x => x.file === selFile);
+  const p = part(sel), f = p && curFile(p);
   if (f) homeViewer.show(p, f, opts); else homeViewer.clear(p ? 'No Model Yet' : '');
 }
 $('reset').onclick = () => homeViewer.reset();

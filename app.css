@@ -410,6 +410,11 @@ button.dangerbtn:hover{background:#d94b4b;border-color:#d94b4b}
 .owbtn svg{color:var(--muted)}
 .owdd .owmenu{left:auto;right:0;top:40px;bottom:auto;min-width:220px;max-height:70vh;overflow:auto}
 .slbtn img{width:16px;height:16px;object-fit:contain}
+.vbodies{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:8px}
+.vbhead{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);margin-right:2px}
+.vbody{border:1px solid var(--line);background:none;color:var(--ink);border-radius:999px;padding:4px 11px;font:inherit;font-size:12.5px;cursor:pointer}
+.vbody:hover{border-color:#5a5a55}
+.vbody.cur{border-color:var(--accent);background:rgba(90,140,255,.14);color:var(--ink)}
 .slbtn svg{flex:none;color:var(--muted)}
 /* Open Print-Ready: its own sparkle icon and a green tint, so it doesn't look like Open in Slicer (Bambu logo) */
 .prbtn{border-color:#2f5c3c;background:rgba(63,163,77,.12);color:#cdebd3}

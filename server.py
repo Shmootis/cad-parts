@@ -824,11 +824,19 @@ SUPPORT_PLANNER = 2  # supports.py writes this into each plan; older plans are r
 SUPPORT_DIR = ".supports"  # <part>/.supports/<model>.json (Claude's plan) and <model>.3mf (the Bambu project)
 
 
+PIECES_DIR = ".pieces"  # <part>/.pieces/<file stem>__p<n>.stl: the separate bodies of a version, one STL each
+
+
+def model_dir(p: Path) -> Path:
+    """The part folder a model belongs to (a piece in <part>/.pieces belongs to <part>)."""
+    return p.parent.parent if p.parent.name == PIECES_DIR else p.parent
+
+
 def support_project(p: Path) -> Path | None:
     """The Bambu project with planned supports for this STL, if one was made since the STL last changed."""
     if p.suffix.lower() != ".stl":
         return None
-    sp = p.parent / SUPPORT_DIR / (p.stem + ".3mf")
+    sp = model_dir(p) / SUPPORT_DIR / (p.stem + ".3mf")
     try:
         if not (sp.is_file() and sp.stat().st_mtime >= p.stat().st_mtime - 1):
             return None
@@ -1145,8 +1153,9 @@ def housekeeping() -> list[str]:
         for f in files:
             if f.suffix.lower() == ".py" or f.name.lower() in ("notes.md", CHAT_FILE):
                 _set_hidden(f)
-        if (d / SUPPORT_DIR).is_dir():
-            _set_hidden(d / SUPPORT_DIR)
+        for sd in (SUPPORT_DIR, PIECES_DIR):
+            if (d / sd).is_dir():
+                _set_hidden(d / sd)
     return []
 
 
@@ -2546,6 +2555,39 @@ def plate_stop() -> dict:
     return {"ok": True}
 
 
+_pieces_cache: dict = {}
+
+
+def model_pieces(rel: str) -> dict:
+    """The separate bodies (pieces that don't touch) in a version's STL, left to right, each saved as its own STL in
+    <part>/.pieces so it can be opened, set up and printed on its own. One body: no pieces."""
+    stl = safe_path(rel)
+    if not stl or not stl.is_file() or stl.suffix.lower() != ".stl" or stl.parent.name == PIECES_DIR:
+        return {"ok": True, "pieces": []}
+    key = (str(stl), stl.stat().st_mtime)
+    found = _pieces_cache.get(key)
+    if found is None:
+        try:
+            r = subprocess.run(["uv", "run", "--python", "3.12", _run_py, _sup_py, "pieces", rel], cwd=ROOT,
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180,
+                               creationflags=subprocess.CREATE_NO_WINDOW)
+            line = next((ln for ln in reversed(r.stdout.splitlines()) if ln.startswith('{"pieces"')), "")
+            found = json.loads(line)["pieces"] if line else None
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+            found = None
+        if found is None:
+            return {"ok": False, "error": "couldn't split the model", "pieces": []}
+        _pieces_cache[key] = found
+        if (stl.parent / PIECES_DIR).is_dir():
+            _set_hidden(stl.parent / PIECES_DIR)
+    base = rel.rsplit("/", 1)[0]
+    out = []
+    for n, pc in enumerate(found, 1):
+        pp = safe_path(f"{base}/{pc['file']}")
+        out.append({**pc, "name": f"Piece {n}", "supports": bool(pp and pp.is_file() and support_project(pp))})
+    return {"ok": True, "pieces": out}
+
+
 def print_setup(rel: str) -> dict:
     """What the Print Setup form needs: the printer's stock filaments, this part's saved answers, the analysis."""
     p = safe_path(rel)
@@ -2553,7 +2595,7 @@ def print_setup(rel: str) -> dict:
         return {"ok": False, "error": "not a model in your parts folder"}
     fils = bambu_filaments()
     try:
-        saved = json.loads((p.parent / SUPPORT_DIR / "setup.json").read_text(encoding="utf-8"))
+        saved = json.loads((model_dir(p) / SUPPORT_DIR / "setup.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         saved = {}
     built = (saved.pop("built", None) or {}).get(p.name) if isinstance(saved, dict) else None
@@ -2619,7 +2661,7 @@ def save_print_setup(rel: str, body: dict) -> dict:
         return {"ok": False, "error": "not a model in your parts folder"}
     keep = {k: str(body.get(k, ""))[:400] for k in ("filament", "interface", "interface_filament", "where", "whole_support", "purpose", "plate", "note", "tower",
                                                      "support")}
-    d = p.parent / SUPPORT_DIR
+    d = model_dir(p) / SUPPORT_DIR
     d.mkdir(exist_ok=True)
     try:  # which answers each version's project was built with (so Open Print-Ready knows when to rebuild)
         prev = json.loads((d / "setup.json").read_text(encoding="utf-8"))
@@ -2748,7 +2790,7 @@ def printready_build(rel: str, body: dict) -> dict:
     message = str(body.get("message") or "")
     if not p or not p.is_file() or p.suffix.lower() != ".stl" or "/" not in rel:
         return {"ok": False, "error": "not an STL in your parts folder"}
-    if not message.startswith(f"Make {p.name} print-ready."):
+    if not message.startswith(f"Make {rel.split('/', 1)[1]} print-ready."):
         return {"ok": False, "error": "bad request"}
     origin = rel.split("/")[0]
     with _chats_lock:
@@ -3077,6 +3119,8 @@ class Handler(BaseHTTPRequestHandler):
                              ("text/javascript" if u.path.endswith(".js") else "text/css") + "; charset=utf-8")
         if u.path == "/api/ping":
             return self.json({"ok": True})
+        if u.path == "/api/pieces":
+            return self.json(model_pieces(parse_qs(u.query).get("path", [""])[0]))
         if u.path == "/api/printsetup":
             return self.json(print_setup(parse_qs(u.query).get("path", [""])[0]))
         if u.path == "/api/plate":

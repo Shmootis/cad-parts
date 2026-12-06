@@ -893,6 +893,49 @@ def _layer_height(settings: dict, ref: dict | None, process: str) -> float:
         return 0.2
 
 
+def cmd_pieces(args: list[str]) -> None:
+    """Split an STL into its separate bodies (pieces that don't touch), left to right, each saved as its own STL in
+    <part>/.pieces/<stem>__p<n>.stl. Prints one JSON line: {"pieces": [{"file", "size"}, ...]} (empty if it's one body)."""
+    stl = Path(args[0])
+    tris = load_stl(stl)
+    verts, faces = weld(tris)
+    parent = np.arange(len(verts))
+
+    def find(a):
+        root = a
+        while parent[root] != root:
+            root = parent[root]
+        while parent[a] != root:
+            parent[a], a = root, parent[a]
+        return root
+    for a, b, c in faces:  # triangles that share a corner are the same body
+        ra, rb, rc = find(a), find(b), find(c)
+        parent[rb] = ra
+        parent[find(rc)] = ra
+    roots = np.array([find(i) for i in range(len(verts))])
+    body = roots[faces[:, 0]]
+    groups = [np.nonzero(body == r)[0] for r in np.unique(body)]
+    groups = [g for g in groups if len(g) >= 4]  # stray slivers aren't pieces
+    if len(groups) < 2:
+        print(json.dumps({"pieces": []}))
+        return
+    groups.sort(key=lambda g: (tris[g][:, :, 0].mean(), tris[g][:, :, 1].mean()))
+    out = stl.parent / ".pieces"
+    out.mkdir(exist_ok=True)
+    res = []
+    for n, g in enumerate(groups, 1):
+        t = tris[g].astype(np.float32)
+        f = out / f"{stl.stem}__p{n}.stl"
+        nrm = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+        nrm /= np.maximum(np.linalg.norm(nrm, axis=1), 1e-12)[:, None]
+        rec = np.zeros(len(t), dtype=np.dtype([("n", "<f4", 3), ("v", "<f4", (3, 3)), ("a", "<u2")]))
+        rec["n"], rec["v"] = nrm, t
+        f.write_bytes(b"CAD Parts piece".ljust(80, b" ") + struct.pack("<I", len(t)) + rec.tobytes())
+        lo, hi = t.reshape(-1, 3).min(axis=0), t.reshape(-1, 3).max(axis=0)
+        res.append({"file": f".pieces/{f.name}", "size": [round(float(x), 1) for x in hi - lo]})
+    print(json.dumps({"pieces": res}))
+
+
 def cmd_settings(args: list[str]) -> None:
     opt = lambda name, d: args[args.index(name) + 1] if name in args else d
     printer, process, filament = opt("--printer", DEFAULTS["printer"]), opt("--process", DEFAULTS["process"]), opt("--filament", DEFAULTS["filament"])
@@ -918,9 +961,9 @@ def cmd_profiles(args: list[str]) -> None:
 
 def main() -> None:
     try:
-        if len(sys.argv) < 2 or sys.argv[1] not in ("analyze", "build", "profiles", "settings"):
+        if len(sys.argv) < 2 or sys.argv[1] not in ("analyze", "build", "profiles", "settings", "pieces"):
             raise SystemExit(__doc__)
-        {"analyze": cmd_analyze, "build": cmd_build, "profiles": cmd_profiles, "settings": cmd_settings}[sys.argv[1]](sys.argv[2:])
+        {"analyze": cmd_analyze, "build": cmd_build, "profiles": cmd_profiles, "settings": cmd_settings, "pieces": cmd_pieces}[sys.argv[1]](sys.argv[2:])
     except SystemExit as e:  # print the reason: the warm worker doesn't pass SystemExit text through
         if isinstance(e.code, str):
             print("ERROR: " + e.code, flush=True)
